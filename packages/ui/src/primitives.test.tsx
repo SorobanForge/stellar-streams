@@ -222,10 +222,9 @@ describe('Select', () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(trigger);
 
-    // Re-open with ArrowUp (starts on last enabled option) and confirm with Enter.
+    // Re-open with ArrowUp, wrap to 'mainnet' (skipping disabled 'testnet'), and confirm.
     fireEvent.keyDown(trigger, { key: 'ArrowUp' });
     fireEvent.keyDown(trigger, { key: 'ArrowUp' });
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
     fireEvent.keyDown(trigger, { key: 'Enter' });
     expect(onChange).toHaveBeenCalledWith('mainnet');
     expect(screen.queryByRole('listbox')).toBeNull();

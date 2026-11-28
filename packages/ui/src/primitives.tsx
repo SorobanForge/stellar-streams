@@ -478,8 +478,8 @@ export function Select({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listboxId}
-        aria-label={ariaLabel ?? (typeof label === 'string' ? label : undefined)}
-        aria-labelledby={!ariaLabel && label && typeof label !== 'string' ? labelId : undefined}
+        aria-label={ariaLabel}
+        aria-labelledby={!ariaLabel && label ? labelId : undefined}
         aria-activedescendant={
           open && activeIndex >= 0 ? `${selectId}-option-${activeIndex}` : undefined
         }
@@ -511,44 +511,43 @@ export function Select({
           className={cn('h-4 w-4 shrink-0 text-slate-400 transition-transform', open && 'rotate-180')}
         />
       </button>
-      {open ? (
-        <ul
-          id={listboxId}
-          role="listbox"
-          aria-labelledby={label ? labelId : undefined}
-          aria-label={!label ? (ariaLabel ?? 'Options') : undefined}
-          className="absolute z-20 mt-1 max-h-60 w-full overflow-auto rounded-xl border border-slate-800 bg-slate-950 py-1 shadow-xl"
-        >
-          {options.map((option, index) => {
-            const isSelected = option.value === currentValue;
-            const isActive = index === activeIndex;
-            return (
-              <li
-                key={option.value}
-                id={`${selectId}-option-${index}`}
-                role="option"
-                aria-selected={isSelected}
-                aria-disabled={option.disabled || undefined}
-                onMouseEnter={() => {
-                  if (!option.disabled) setActiveIndex(index);
-                }}
-                onClick={() => selectIndex(index)}
-                className={cn(
-                  'flex cursor-pointer items-center justify-between px-4 py-2 font-mono text-sm transition-colors',
-                  isActive ? 'bg-purple-500/20 text-white' : 'text-slate-300',
-                  isSelected && 'text-cyan-300',
-                  option.disabled && 'cursor-not-allowed opacity-40',
-                )}
-              >
-                <span className="truncate">{option.label}</span>
-                {isSelected ? (
-                  <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
+      <ul
+        id={listboxId}
+        role="listbox"
+        hidden={!open}
+        aria-labelledby={label ? labelId : undefined}
+        aria-label={!label ? (ariaLabel ?? 'Options') : undefined}
+        className="absolute z-20 mt-1 max-h-60 w-full overflow-auto rounded-xl border border-slate-800 bg-slate-950 py-1 shadow-xl"
+      >
+        {options.map((option, index) => {
+          const isSelected = option.value === currentValue;
+          const isActive = index === activeIndex;
+          return (
+            <li
+              key={option.value}
+              id={`${selectId}-option-${index}`}
+              role="option"
+              aria-selected={isSelected}
+              aria-disabled={option.disabled || undefined}
+              onMouseEnter={() => {
+                if (!option.disabled) setActiveIndex(index);
+              }}
+              onClick={() => selectIndex(index)}
+              className={cn(
+                'flex cursor-pointer items-center justify-between px-4 py-2 font-mono text-sm transition-colors',
+                isActive ? 'bg-purple-500/20 text-white' : 'text-slate-300',
+                isSelected && 'text-cyan-300',
+                option.disabled && 'cursor-not-allowed opacity-40',
+              )}
+            >
+              <span className="truncate">{option.label}</span>
+              {isSelected ? (
+                <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
       {error ? (
         <span role="alert" className="mt-1.5 block text-xs text-rose-400">
           {error}
