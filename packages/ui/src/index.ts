@@ -13,6 +13,10 @@ export {
   Skeleton,
   Spinner,
   StatusBadge,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   sanitizeNumberInput,
 } from './primitives';
 export type {
@@ -36,6 +40,10 @@ export type {
   SpinnerSize,
   StatusBadgeProps,
   StatusBadgeStatus,
+  TabsContentProps,
+  TabsListProps,
+  TabsProps,
+  TabsTriggerProps,
 } from './primitives';
 export { ToastProvider, useToast } from './toast';
 export type {
