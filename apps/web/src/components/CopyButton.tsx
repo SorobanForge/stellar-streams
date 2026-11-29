@@ -33,7 +33,7 @@ function copyWithExecCommand(text: string): boolean {
   textarea.select();
   textarea.setSelectionRange?.(0, text.length);
 
-  let copied = false;
+  let copied: boolean;
   try {
     copied = typeof document.execCommand === 'function' && document.execCommand('copy');
   } catch {
@@ -60,12 +60,7 @@ async function writeToClipboard(text: string): Promise<boolean> {
 /**
  * Shared copy-to-clipboard button with accessible labels and transient "Copied" feedback.
  */
-export default function CopyButton({
-  value,
-  label,
-  resetMs = 2000,
-  className,
-}: CopyButtonProps) {
+export default function CopyButton({ value, label, resetMs = 2000, className }: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);

@@ -1,6 +1,14 @@
 import * as React from 'react';
 import type { StreamStatus } from '@stellar-starter-kit/types';
-import { AlertCircle, Check, CheckCircle2, ChevronDown, Info, TriangleAlert, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Info,
+  TriangleAlert,
+  X,
+} from 'lucide-react';
 import { cn } from './utils';
 
 const buttonBase =
@@ -508,7 +516,10 @@ export function Select({
         </span>
         <ChevronDown
           aria-hidden="true"
-          className={cn('h-4 w-4 shrink-0 text-slate-400 transition-transform', open && 'rotate-180')}
+          className={cn(
+            'h-4 w-4 shrink-0 text-slate-400 transition-transform',
+            open && 'rotate-180',
+          )}
         />
       </button>
       <ul
