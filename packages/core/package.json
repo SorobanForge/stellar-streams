@@ -10,7 +10,6 @@
     "lint": "eslint src --ext .ts,.tsx",
     "typecheck": "tsc --noEmit",
     "test": "vitest --run",
-
     "test:coverage": "vitest run --coverage",
     "test:run": "vitest --run"
   },
