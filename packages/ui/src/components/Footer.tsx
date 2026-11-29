@@ -41,9 +41,9 @@ export function Footer() {
           </div>
 
           <div>
-            <h5 className="text-muted-foreground mb-4 text-xs font-bold tracking-wide uppercase">
+            <h2 className="text-muted-foreground mb-4 text-xs font-bold tracking-wide uppercase">
               Resources
-            </h5>
+            </h2>
             <ul className="text-muted-foreground space-y-2 text-sm">
               <li>
                 <a
@@ -84,9 +84,9 @@ export function Footer() {
           </div>
 
           <div>
-            <h5 className="text-muted-foreground mb-4 text-xs font-bold tracking-wide uppercase">
+            <h2 className="text-muted-foreground mb-4 text-xs font-bold tracking-wide uppercase">
               Developers
-            </h5>
+            </h2>
             <ul className="text-muted-foreground space-y-2 text-sm">
               <li>
                 <a

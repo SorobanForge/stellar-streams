@@ -14,10 +14,10 @@ import {
   Wallet,
   Download,
   Inbox,
+  History,
   Pause,
   Play,
   ChevronDown,
-  History,
   MinusCircle,
   PlusCircle,
 } from 'lucide-react';
@@ -59,7 +59,8 @@ import {
 import type { EnvironmentConfig } from '@stellar-starter-kit/config';
 import { environmentConfig, environmentErrors } from '../../lib/environment';
 import ConfigurationError from '../../components/ConfigurationError';
-import { AppHeader } from '../../components/AppHeader';
+import { VestingChart } from '../../components/VestingChart';
+import CopyButton from '../../components/CopyButton';
 import { REPO_URL } from '../../lib/constants';
 import {
   describeStreamActionError,
@@ -158,6 +159,7 @@ export function StreamsDashboard({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [lastTxHash, setLastTxHash] = useState<string | null>(null);
 
   // Create form.
   const [recipient, setRecipient] = useState('');
@@ -214,13 +216,15 @@ export function StreamsDashboard({
     downloadCsv(filename, csv);
   }, [loadedStreams, activeAddress, network]);
 
-  const notify = useCallback((kind: 'success' | 'error', message: string) => {
+  const notify = useCallback((kind: 'success' | 'error', message: string, txHash?: string) => {
     if (kind === 'success') {
       setSuccess(message);
       setError(null);
+      setLastTxHash(txHash ?? null);
     } else {
       setError(message);
       setSuccess(null);
+      setLastTxHash(null);
     }
   }, []);
 
@@ -275,7 +279,7 @@ export function StreamsDashboard({
   // hand-rolled here, and refresh the inspected stream once a write confirms.
   const createStream = useCreateStream(client, {
     onSuccess: ({ hash }) => {
-      notify('success', `Stream created. Tx ${formatAddress(hash, 6)}`);
+      notify('success', `Stream created. Tx ${formatAddress(hash, 6)}`, hash);
       setRecipient('');
     },
     onError: (message) => notify('error', message),
@@ -283,7 +287,7 @@ export function StreamsDashboard({
 
   const withdrawStream = useWithdrawStream(client, {
     onSuccess: ({ hash }) => {
-      notify('success', `Withdraw submitted successfully. Tx ${formatAddress(hash, 6)}`);
+      notify('success', `Withdraw submitted successfully. Tx ${formatAddress(hash, 6)}`, hash);
       if (stream) void loadStream(stream.id);
     },
     onError: (message) => notify('error', message),
@@ -291,7 +295,7 @@ export function StreamsDashboard({
 
   const cancelStream = useCancelStream(client, {
     onSuccess: ({ hash }) => {
-      notify('success', `Cancel submitted successfully. Tx ${formatAddress(hash, 6)}`);
+      notify('success', `Cancel submitted successfully. Tx ${formatAddress(hash, 6)}`, hash);
       if (stream) void loadStream(stream.id);
     },
     onError: (message) => notify('error', message),
@@ -299,7 +303,7 @@ export function StreamsDashboard({
 
   const pauseStream = usePauseStream(client, {
     onSuccess: ({ hash }) => {
-      notify('success', `Pause submitted successfully. Tx ${formatAddress(hash, 6)}`);
+      notify('success', `Pause submitted successfully. Tx ${formatAddress(hash, 6)}`, hash);
       if (stream) void loadStream(stream.id);
     },
     onError: (message) => notify('error', message),
@@ -307,7 +311,7 @@ export function StreamsDashboard({
 
   const resumeStream = useResumeStream(client, {
     onSuccess: ({ hash }) => {
-      notify('success', `Resume submitted successfully. Tx ${formatAddress(hash, 6)}`);
+      notify('success', `Resume submitted successfully. Tx ${formatAddress(hash, 6)}`, hash);
       if (stream) void loadStream(stream.id);
     },
     onError: (message) => notify('error', message),
@@ -315,7 +319,7 @@ export function StreamsDashboard({
 
   const topUpStream = useTopUpStream(client, {
     onSuccess: ({ hash }) => {
-      notify('success', `Top-up confirmed. Tx ${formatAddress(hash, 6)}`);
+      notify('success', `Top-up confirmed. Tx ${formatAddress(hash, 6)}`, hash);
       setTopUpAmount('');
       if (stream) void loadStream(stream.id);
     },
@@ -324,7 +328,11 @@ export function StreamsDashboard({
 
   const reduceStream = useReduceStream(client, {
     onSuccess: ({ hash }) => {
-      notify('success', `Stream reduced and the difference refunded. Tx ${formatAddress(hash, 6)}`);
+      notify(
+        'success',
+        `Stream reduced and the difference refunded. Tx ${formatAddress(hash, 6)}`,
+        hash,
+      );
       setReduceTotal('');
       if (stream) void loadStream(stream.id);
     },
@@ -497,7 +505,12 @@ export function StreamsDashboard({
     {
       id: 'recipient',
       header: 'Recipient',
-      cell: (item) => formatAddress(item.recipient, 6),
+      cell: (item) => (
+        <div className="flex items-center gap-2">
+          <span>{formatAddress(item.recipient, 6)}</span>
+          <CopyButton value={item.recipient} label="recipient address" />
+        </div>
+      ),
     },
     {
       id: 'total',
@@ -593,6 +606,7 @@ export function StreamsDashboard({
                 <span className="text-foreground/80 font-mono">
                   {formatAddress(activeAddress ?? '', 6)}
                 </span>
+                {activeAddress ? <CopyButton value={activeAddress} label="wallet address" /> : null}
               </>
             ) : (
               <>
@@ -664,6 +678,8 @@ export function StreamsDashboard({
         <NotificationBanner
           kind={error ? 'error' : success ? 'success' : null}
           message={error ?? success ?? ''}
+          copyValue={error ? undefined : (lastTxHash ?? undefined)}
+          copyLabel="transaction hash"
           className="mb-6"
           enterFrom="top"
         />
@@ -840,11 +856,14 @@ export function StreamsDashboard({
                     {streamTimeline(stream, nowSeconds)}
                   </p>
 
+                  <VestingChart stream={stream} />
+
                   <dl className="border-border grid grid-cols-2 gap-4 border-t pt-4">
                     <div>
                       <dt className="text-muted-foreground text-[10px] uppercase">Recipient</dt>
-                      <dd className="text-foreground/80 mt-1">
-                        {formatAddress(stream.recipient, 6)}
+                      <dd className="text-foreground/80 mt-1 flex items-center gap-2">
+                        <span>{formatAddress(stream.recipient, 6)}</span>
+                        <CopyButton value={stream.recipient} label="recipient address" />
                       </dd>
                     </div>
                     <div>
@@ -1100,6 +1119,12 @@ export function StreamsDashboard({
               >
                 <Inbox className="h-4 w-4" aria-hidden="true" /> My streams
               </Link>
+              <Link
+                href="/activity"
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/50 px-4 py-2 text-sm font-semibold text-slate-300 transition hover:bg-slate-900 hover:text-white"
+              >
+                <History className="h-4 w-4" aria-hidden="true" /> Activity
+              </Link>
               <Button
                 type="button"
                 onClick={handleExportCsv}
@@ -1138,17 +1163,6 @@ export function StreamsDashboard({
             }
             className="font-mono"
           />
-              </div>
-            }
-            emptyState={
-              isConnected ? (
-                <div className="rounded-2xl border border-slate-900 bg-slate-950/40 p-8 text-center">
-                  <p className="text-sm text-slate-400">No streams found for this address.</p>
-                </div>
-              ) : null
-            }
-            className="font-mono"
-          />
 
           {!listingLoading && loadedStreams.length > 0 && (
             <div className="flex flex-col items-center justify-center pt-2">
@@ -1167,7 +1181,6 @@ export function StreamsDashboard({
                 <p className="text-muted-foreground text-xs">End of list — all streams loaded</p>
               )}
             </div>
-          )}
           )}
         </div>
       </main>

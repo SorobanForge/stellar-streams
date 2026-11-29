@@ -22,7 +22,6 @@ import type {
   CreateEscrowParams,
   CreateStreamParams,
   Escrow,
-  EscrowSchedule,
   Stream,
   StreamConfig,
 } from '@stellar-starter-kit/types';
@@ -30,7 +29,6 @@ import {
   ContractResponseError,
   normalizeConfig,
   normalizeEscrow,
-  normalizeEscrowSchedule,
   normalizeStream,
 } from '@stellar-starter-kit/types';
 import { parseTokenAmount } from '@stellar-starter-kit/utils';
@@ -2190,6 +2188,43 @@ export class StreamsClient extends SorobanClient {
   }
 
   /**
+   * Add `amount` to a stream's deposit without changing its payment rate. Only
+   * the sender can authorize it, and only while the stream is still streaming:
+   * cancelled or already-finished streams are rejected. The schedule's end time
+   * is extended in proportion to the deposit, so already-vested tokens stay
+   * vested.
+   *
+   * @param id - Stream id as `bigint`, `number`, or decimal string.
+   * @param amount - Amount to add, in the token's smallest unit, as a positive
+   *   decimal integer (`bigint`, number, or string).
+   * @param opts - per-call write options; `opts.signal` aborts the prompt, submission and poll.
+   * @returns `{ hash }` of the confirmed transaction. Read the stream again to
+   *   see the new `totalAmount` and `endTime`.
+   * @throws Error when `amount` is not a positive integer, or no
+   *   `publicKey` / `signTransaction` was configured.
+   * @throws StreamsError when the contract rejects the call — `STREAM_NOT_FOUND`,
+   *   `INVALID_AMOUNT`, `ALREADY_CANCELLED`, `STREAM_COMPLETED` or
+   *   `AMOUNT_OVERFLOW`.
+   * @example
+   * ```typescript
+   * const { hash } = await client.topUp(stream.id, '50000000');
+   * const toppedUp = await client.getStream(stream.id);
+   * ```
+   */
+  async topUp<O extends WriteOptions = WriteOptions>(
+    id: bigint | number | string,
+    amount: bigint | number | string,
+    opts: O = {} as O,
+  ): Promise<WriteResultFor<O>> {
+    const parsed = parseAmount(amount.toString());
+    return this.invoke(
+      'top_up',
+      [nativeToScVal(BigInt(id), { type: 'u64' }), nativeToScVal(parsed, { type: 'i128' })],
+      opts,
+    );
+  }
+
+  /**
    * Pause a stream so nothing further vests until it is resumed. Only the
    * sender can authorize it; pausing an already-paused stream is a no-op.
    *
@@ -2269,41 +2304,6 @@ export class StreamsClient extends SorobanClient {
         addressToScVal(publicKey),
         addressToScVal(newRecipient),
       ],
-      opts,
-    );
-  }
-
-  /**
-   * Add funds to an existing stream, extending its schedule so the payment
-   * rate stays the same. Only the stream's sender may top it up, and the stream
-   * must still be streaming — cancelled and completed streams are rejected.
-   *
-   * `amount` is in the token's smallest unit, as a positive decimal integer
-   * string (or a `bigint`). It is validated before a transaction is built or a
-   * wallet prompt is opened, and encoded as the contract's `i128` argument.
-   *
-   * @param id - Stream id as `bigint`, `number`, or decimal string.
-   * @param amount - Positive amount to add, in the token's smallest unit.
-   * @param opts - per-call write options; `opts.signal` aborts the prompt, submission and poll.
-   * @returns The hash of the confirmed transaction.
-   * @throws Error when `amount` is not a positive decimal integer that fits in
-   *   an `i128`, or no `publicKey` / `signTransaction` was configured.
-   * @throws StreamsError when the contract rejects the call — `STREAM_NOT_FOUND`,
-   *   `UNAUTHORIZED`, `STREAM_COMPLETED` or `AMOUNT_OVERFLOW`.
-   * @example
-   * ```typescript
-   * const { hash } = await client.topUp(stream.id, '1000000000'); // 100 XLM
-   * ```
-   */
-  async topUp<O extends WriteOptions = WriteOptions>(
-    id: bigint | number | string,
-    amount: string | bigint,
-    opts: O = {} as O,
-  ): Promise<WriteResultFor<O>> {
-    const value = parseAmount(amount.toString());
-    return this.invoke(
-      'top_up',
-      [nativeToScVal(BigInt(id), { type: 'u64' }), nativeToScVal(value, { type: 'i128' })],
       opts,
     );
   }
@@ -2399,27 +2399,6 @@ export class EscrowClient extends SorobanClient {
   }
 
   /**
-   * The milestone schedule attached to an escrow, or `null` when the escrow
-   * has no schedule (and is released through the single `release_escrow`).
-   *
-   * The contract stores amounts and released flags separately, so this reads
-   * the schedule once and then every flag, and returns the validated domain
-   * shape from `normalizeEscrowSchedule`.
-   */
-  async getMilestones(id: bigint | number | string): Promise<EscrowSchedule | null> {
-    const raw = await this.simulate('get_milestones', nativeToScVal(BigInt(id), { type: 'u64' }));
-    if (raw === null) return null;
-    if (!Array.isArray(raw) || !raw.every((amount) => typeof amount === 'bigint')) {
-      throw new ContractResponseError('escrow', 'milestones', 'an array of bigint amounts');
-    }
-    const amounts = raw as bigint[];
-    const released = await Promise.all(
-      amounts.map((_, index) => this.isMilestoneReleased(id, index)),
-    );
-    return normalizeEscrowSchedule(amounts, released);
-  }
-
-  /**
    * The amount still held for the payee: the sum of every unreleased
    * milestone, or the full amount for an escrow without a schedule.
    */
@@ -2471,8 +2450,6 @@ export class EscrowClient extends SorobanClient {
     );
     return { amounts, released };
   }
-
-
 
   /**
    * Create an escrow in the `created` (unfunded) state. `payer` must sign for

@@ -16,7 +16,11 @@ import {
 } from 'lucide-react';
 import { Alert, Button, Card, Input } from '@stellar-starter-kit/ui';
 import type { EscrowClient } from '@stellar-starter-kit/sdk';
-import type { Escrow, EscrowSchedule } from '@stellar-starter-kit/types';
+import {
+  normalizeEscrowSchedule,
+  type Escrow,
+  type EscrowSchedule,
+} from '@stellar-starter-kit/types';
 import {
   formatEscrowAmount,
   getLiveEscrowTotals,
@@ -89,7 +93,13 @@ export function ArbiterReleasePanel({
         }
         const milestones = await client.getMilestones(id);
         setEscrow(loaded);
-        setSchedule(milestones);
+        // The SDK returns the raw schedule (decimal-string amounts and released
+        // flags); the panel works with the validated domain shape.
+        setSchedule(
+          milestones
+            ? normalizeEscrowSchedule(milestones.amounts.map(BigInt), milestones.released)
+            : null,
+        );
         // The contract's own remaining view is authoritative; a failure here
         // (e.g. an escrow without a schedule) must not hide the escrow itself.
         setContractRemaining(await client.getRemainingAmount(id).catch(() => null));

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrKey } from 'stellar-sdk';
 import type { EscrowClient } from '@stellar-starter-kit/sdk';
-import { normalizeEscrowSchedule, type Escrow } from '@stellar-starter-kit/types';
+import type { Escrow } from '@stellar-starter-kit/types';
 import { ArbiterReleasePanel } from './ArbiterReleasePanel';
 
 const RECIPIENT = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 7));
@@ -23,7 +23,11 @@ const escrow: Escrow = {
   status: 'funded',
 };
 
-const pendingSchedule = normalizeEscrowSchedule([400_000_000n, 600_000_000n], [false, false]);
+/** Raw milestone schedule exactly as `EscrowClient.getMilestones` returns it. */
+const pendingSchedule = {
+  amounts: ['400000000', '600000000'],
+  released: [false, false],
+};
 
 function mockClient(overrides: Partial<EscrowClient> = {}): EscrowClient {
   return {

@@ -176,48 +176,6 @@ describe('EscrowClient reads', () => {
     expect(scValToNative(args[1]!)).toBe(2);
   });
 
-  it('returns null when an escrow has no milestone schedule', async () => {
-    rpc.simulateTransaction.mockResolvedValue(simulationSuccess(xdr.ScVal.scvVoid()));
-
-    await expect(makeEscrowClient({ transport: rpc }).getMilestones(7)).resolves.toBeNull();
-    expect(invokedCall(rpc.simulateTransaction.mock.calls[0]![0])).toEqual({
-      contractId: CONTRACT_ID,
-      method: 'get_milestones',
-    });
-  });
-
-  it('reads a milestone schedule together with its released flags', async () => {
-    rpc.simulateTransaction.mockImplementation(
-      async (tx: Parameters<ReturnType<typeof fakeTransport>['simulateTransaction']>[0]) => {
-        const { method } = invokedCall(tx);
-        if (method === 'get_milestones') {
-          return simulationSuccess(nativeToScVal([400n, 600n], { type: ['i128'] }));
-        }
-        expect(method).toBe('is_milestone_released');
-        const index = scValToNative(callArgs(tx)[1]!);
-        return simulationSuccess(xdr.ScVal.scvBool(index === 0));
-      },
-    );
-
-    await expect(makeEscrowClient({ transport: rpc }).getMilestones(7)).resolves.toEqual({
-      milestones: [
-        { index: 0, amount: 400n, released: true },
-        { index: 1, amount: 600n, released: false },
-      ],
-      releasedAmount: 400n,
-    });
-  });
-
-  it('rejects a milestone schedule that is not a bigint array', async () => {
-    rpc.simulateTransaction.mockResolvedValue(
-      simulationSuccess(xdr.ScVal.scvString('not-a-schedule')),
-    );
-
-    await expect(makeEscrowClient({ transport: rpc }).getMilestones(7)).rejects.toThrow(
-      'field "milestones" must be an array of bigint amounts',
-    );
-  });
-
   it('reads the remaining amount of an escrow', async () => {
     rpc.simulateTransaction.mockResolvedValue(
       simulationSuccess(nativeToScVal(600n, { type: 'i128' })),

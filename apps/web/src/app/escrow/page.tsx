@@ -13,6 +13,7 @@ import { AppHeader } from '../../components/AppHeader';
 import { MilestoneEscrowWizard } from '../../components/escrow/MilestoneEscrowWizard';
 import { ArbiterReleasePanel } from '../../components/escrow/ArbiterReleasePanel';
 import { probeMilestoneSupport, type MilestoneSupport } from '../../lib/escrow-milestones';
+import CopyButton from '../../components/CopyButton';
 import { normalizeEscrow, type RawEscrow, type Escrow } from '@stellar-starter-kit/types';
 import {
   ArrowLeft,
@@ -443,6 +444,9 @@ function EscrowDemo({ config }: { config: EnvironmentConfig }) {
                           {activeAddress?.substring(0, 8)}...
                           {activeAddress?.substring(activeAddress.length - 8)} ({activeProvider})
                         </span>
+                        {activeAddress ? (
+                          <CopyButton value={activeAddress} label="wallet address" />
+                        ) : null}
                       </>
                     ) : (
                       <>
@@ -840,8 +844,11 @@ function EscrowDemo({ config }: { config: EnvironmentConfig }) {
               <div className="mt-4 space-y-3 font-mono text-xs">
                 <div>
                   <div className="text-muted-foreground text-[10px] uppercase">Contract ID</div>
-                  <div className="text-foreground/80 mt-1 break-all transition-colors select-all hover:text-cyan-700 dark:hover:text-cyan-400">
-                    {contractId || 'Not configured'}
+                  <div className="mt-1 flex items-start justify-between gap-2">
+                    <span className="text-foreground/80 break-all transition-colors select-all hover:text-cyan-700 dark:hover:text-cyan-400">
+                      {contractId || 'Not configured'}
+                    </span>
+                    {contractId ? <CopyButton value={contractId} label="contract id" /> : null}
                   </div>
                 </div>
                 <div>
@@ -905,14 +912,17 @@ function EscrowDemo({ config }: { config: EnvironmentConfig }) {
                             <CheckCircle2 className="h-3 w-3" /> Success
                           </span>
                           {log.hash && (
-                            <a
-                              href={`${expertUrl}/tx/${log.hash}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-muted-foreground hover:text-foreground flex items-center gap-0.5 text-[10px]"
-                            >
-                              Tx Hash <ExternalLink className="h-2.5 w-2.5" />
-                            </a>
+                            <div className="flex items-center gap-2">
+                              <CopyButton value={log.hash} label="transaction hash" />
+                              <a
+                                href={`${expertUrl}/tx/${log.hash}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-muted-foreground hover:text-foreground flex items-center gap-0.5 text-[10px]"
+                              >
+                                Tx Hash <ExternalLink className="h-2.5 w-2.5" />
+                              </a>
+                            </div>
                           )}
                         </div>
                       )}
