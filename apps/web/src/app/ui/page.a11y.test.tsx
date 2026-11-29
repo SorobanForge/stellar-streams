@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { axe } from 'vitest-axe';
+import { ThemeProvider } from '../../components/theme/ThemeProvider';
 import UiGallery from './page';
 
 vi.mock('next/link', () => ({
@@ -58,7 +59,11 @@ function describeViolations(violations: Awaited<ReturnType<typeof axe>>['violati
 
 describe('UI gallery accessibility', () => {
   it('mounts every gallery section', () => {
-    render(<UiGallery />);
+    render(
+      <ThemeProvider>
+        <UiGallery />
+      </ThemeProvider>,
+    );
 
     for (const title of GALLERY_SECTIONS) {
       expect(screen.getByRole('heading', { level: 2, name: title })).toBeDefined();
@@ -66,7 +71,11 @@ describe('UI gallery accessibility', () => {
   });
 
   it('has no axe violations', async () => {
-    const { container } = render(<UiGallery />);
+    const { container } = render(
+      <ThemeProvider>
+        <UiGallery />
+      </ThemeProvider>,
+    );
 
     expect(screen.getByRole('main')).toBeDefined();
 
