@@ -41,9 +41,9 @@ export function Footer() {
           </div>
 
           <div>
-            <h5 className="mb-4 text-xs font-bold tracking-wide text-slate-500 uppercase">
+            <h2 className="mb-4 text-xs font-bold tracking-wide text-slate-500 uppercase">
               Resources
-            </h5>
+            </h2>
             <ul className="space-y-2 text-sm text-slate-400">
               <li>
                 <a
@@ -75,13 +75,18 @@ export function Footer() {
                   Streams App
                 </a>
               </li>
+              <li>
+                <a href="/settings" className="transition-colors hover:text-white">
+                  Network &amp; settings
+                </a>
+              </li>
             </ul>
           </div>
 
           <div>
-            <h5 className="mb-4 text-xs font-bold tracking-wide text-slate-500 uppercase">
+            <h2 className="mb-4 text-xs font-bold tracking-wide text-slate-500 uppercase">
               Developers
-            </h5>
+            </h2>
             <ul className="space-y-2 text-sm text-slate-400">
               <li>
                 <a

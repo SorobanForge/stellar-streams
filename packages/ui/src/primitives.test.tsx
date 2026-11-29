@@ -8,8 +8,11 @@ import {
   Card,
   Modal,
   Input,
+  NumberInput,
   ProgressBar,
+  Select,
   Skeleton,
+  Spinner,
   StatusBadge,
   type AlertTone,
 } from './primitives';
@@ -50,6 +53,192 @@ describe('Input', () => {
     expect(screen.getByText('Must be a valid address.').textContent).toBe(
       'Must be a valid address.',
     );
+  });
+});
+
+describe('NumberInput', () => {
+  it('sets inputMode decimal and a text input type', () => {
+    render(<NumberInput label="Amount" />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+    expect(input.getAttribute('inputmode')).toBe('decimal');
+    expect(input.getAttribute('type')).toBe('text');
+  });
+
+  it('keeps large raw strings unchanged instead of converting to a float', () => {
+    const onValueChange = vi.fn();
+    render(<NumberInput label="Amount" onValueChange={onValueChange} />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+
+    fireEvent.change(input, { target: { value: '123456789012345678901234567890' } });
+
+    expect(onValueChange).toHaveBeenCalledWith('123456789012345678901234567890');
+    expect((input as HTMLInputElement).value).toBe('123456789012345678901234567890');
+  });
+
+  it('accepts a value with exactly 7 decimal places', () => {
+    const onValueChange = vi.fn();
+    render(<NumberInput label="Amount" decimals={7} onValueChange={onValueChange} />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+
+    fireEvent.change(input, { target: { value: '1.1234567' } });
+
+    expect(onValueChange).toHaveBeenCalledWith('1.1234567');
+  });
+
+  it('truncates an over-precise value to the token decimals', () => {
+    const onValueChange = vi.fn();
+    render(<NumberInput label="Amount" decimals={7} onValueChange={onValueChange} />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+
+    fireEvent.change(input, { target: { value: '1.123456789' } });
+
+    expect(onValueChange).toHaveBeenCalledWith('1.1234567');
+    expect((input as HTMLInputElement).value).toBe('1.1234567');
+  });
+
+  it('sanitises pasted text and rejects a second decimal separator', () => {
+    const onValueChange = vi.fn();
+    render(<NumberInput label="Amount" decimals={2} onValueChange={onValueChange} />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+
+    fireEvent.change(input, { target: { value: '  0012.3.4x ' } });
+
+    expect(onValueChange).toHaveBeenCalledWith('12.34');
+    expect((input as HTMLInputElement).value).toBe('12.34');
+  });
+
+  it('normalises leading zeros', () => {
+    render(<NumberInput label="Amount" defaultValue="000" />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+
+    expect((input as HTMLInputElement).value).toBe('0');
+
+    fireEvent.change(input, { target: { value: '007' } });
+    expect((input as HTMLInputElement).value).toBe('7');
+  });
+});
+
+describe('Spinner', () => {
+  it('is decorative and hidden from assistive technology by default', () => {
+    render(<Spinner />);
+    const spinner = document.querySelector('span');
+    expect(spinner?.getAttribute('aria-hidden')).toBe('true');
+    expect(spinner?.getAttribute('role')).toBeNull();
+  });
+
+  it('exposes a status role with the supplied label', () => {
+    render(<Spinner label="Signing transaction" />);
+    const spinner = screen.getByRole('status', { name: 'Signing transaction' });
+    expect(spinner.getAttribute('aria-hidden')).toBeNull();
+  });
+
+  it('supports the size scale and inherits the current colour', () => {
+    const { container } = render(
+      <div>
+        <Spinner size="sm" />
+        <Spinner size="md" />
+        <Spinner size="lg" />
+      </div>,
+    );
+    const [sm, md, lg] = Array.from(container.querySelectorAll('span'));
+
+    expect(sm.classList.contains('h-3')).toBe(true);
+    expect(md.classList.contains('h-5')).toBe(true);
+    expect(lg.classList.contains('h-8')).toBe(true);
+    expect(sm.classList.contains('border-current')).toBe(true);
+  });
+
+  it('stops spinning when the user prefers reduced motion', () => {
+    render(<Spinner />);
+    expect(document.querySelector('span')?.classList.contains('motion-reduce:animate-none')).toBe(
+      true,
+    );
+  });
+});
+
+describe('Select', () => {
+  const networkOptions = [
+    { value: 'local', label: 'Local' },
+    { value: 'testnet', label: 'Testnet' },
+    { value: 'mainnet', label: 'Mainnet' },
+  ];
+
+  it('renders an accessible label, selected value, and disabled state', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <Select label="Network" options={networkOptions} value="testnet" onChange={onChange} />,
+    );
+
+    const trigger = screen.getByRole('combobox', { name: 'Network' });
+    expect(trigger.textContent).toContain('Testnet');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.className).toContain('focus:ring-2');
+    expect(trigger.className).toContain('focus:border-purple-500');
+
+    rerender(
+      <Select
+        label="Network"
+        options={networkOptions}
+        value="testnet"
+        onChange={onChange}
+        disabled
+      />,
+    );
+
+    expect((trigger as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(trigger);
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('supports keyboard navigation with arrow keys, Enter, and Escape in jsdom', () => {
+    const onChange = vi.fn();
+    render(
+      <Select
+        label="Network"
+        options={[
+          { value: 'local', label: 'Local' },
+          { value: 'testnet', label: 'Testnet', disabled: true },
+          { value: 'mainnet', label: 'Mainnet' },
+        ]}
+        value="local"
+        onChange={onChange}
+      />,
+    );
+
+    const trigger = screen.getByRole('combobox', { name: 'Network' });
+    trigger.focus();
+
+    // ArrowDown opens the listbox on the selected option, then another ArrowDown skips disabled 'testnet'.
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    expect(screen.getByRole('listbox')).toBeDefined();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    expect(trigger.getAttribute('aria-activedescendant')).toBe('network-option-2');
+
+    // Escape closes without firing onChange and keeps focus on trigger.
+    fireEvent.keyDown(trigger, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+
+    // Re-open with ArrowUp, wrap to 'mainnet' (skipping disabled 'testnet'), and confirm.
+    fireEvent.keyDown(trigger, { key: 'ArrowUp' });
+    fireEvent.keyDown(trigger, { key: 'ArrowUp' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledWith('mainnet');
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('renders error styling matching Input', () => {
+    render(
+      <Select label="Token" options={[{ value: 'xlm', label: 'XLM' }]} error="Select a token." />,
+    );
+
+    const trigger = screen.getByRole('combobox', { name: 'Token' });
+    expect(trigger.getAttribute('aria-invalid')).toBe('true');
+    expect(trigger.className).toContain('border-rose-500/50');
+    expect(screen.getByRole('alert').textContent).toBe('Select a token.');
   });
 });
 

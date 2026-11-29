@@ -279,6 +279,35 @@ await mutate({ creator: address, recipients: ['GA…', 'GB…'], shares: [60, 40
 
 ---
 
+## Escrow
+
+`packages/hooks` wraps every escrow write behind the same mutation state as the
+stream hooks. The generated `EscrowClient.Client` from
+`@stellar-starter-kit/contracts` satisfies `EscrowClientLike` directly, so a
+page can pass it without a wrapper.
+
+- `useCreateEscrow` — `mutate({ payer, payee, arbiter, token, amount, deadline })`
+- `useFundEscrow` — `mutate({ id })`
+- `useReleaseEscrow` — `mutate({ id, caller })`
+- `useRefundEscrow` — `mutate({ id, caller })`
+- `useCancelEscrow` — `mutate({ id, caller })`
+
+Each returns `{ mutate, status, error, errorCode, hash, reset }`. `errorCode`
+carries `EscrowError.code` (for example `UNAUTHORIZED_OPERATION` or
+`ALREADY_FINALIZED`) when the failure is a contract error, so the UI can branch
+without matching on message text. Ids and amounts accept `bigint`, number or
+string and are converted to `bigint` before submission.
+
+```tsx
+const fund = useFundEscrow(client, {
+  onSuccess: ({ hash }) => addLog('fund', hash),
+});
+
+await fund.mutate({ id: 1n });
+```
+
+---
+
 ## `useStellarNetworkStatus`
 
 ### Purpose

@@ -3,7 +3,9 @@
 import React, { useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Droplets,
   ExternalLink,
   Info,
@@ -13,7 +15,21 @@ import {
   TriangleAlert,
   Wallet,
 } from 'lucide-react';
-import { cn, Footer, Header, Modal } from '@stellar-starter-kit/ui';
+import {
+  cn,
+  DataTable,
+  Footer,
+  Header,
+  Modal,
+  NumberInput,
+  Popover,
+  Select,
+  Spinner,
+  Skeleton,
+  StatusBadge,
+  Tooltip,
+  type DataTableColumn,
+} from '@stellar-starter-kit/ui';
 import {
   formatAddress,
   formatBps,
@@ -106,6 +122,32 @@ function GallerySection({
   );
 }
 
+const sampleContractAddress = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+
+function CopyValue({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+
+  React.useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        void navigator.clipboard?.writeText(value).catch(() => undefined);
+        setCopied(true);
+      }}
+      className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition hover:bg-slate-900 hover:text-white focus-visible:ring-2 focus-visible:ring-cyan-400/70 focus-visible:outline-none"
+    >
+      {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+      {copied ? 'Copied' : 'Copy address'}
+    </button>
+  );
+}
+
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
@@ -118,13 +160,76 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 }
 
 // ---------------------------------------------------------------------------
+// DataTable demo data
+// ---------------------------------------------------------------------------
+
+type GalleryStream = {
+  id: string;
+  recipient: string;
+  totalAmount: bigint;
+  status: 'streaming' | 'scheduled' | 'completed';
+};
+
+const galleryStreams: GalleryStream[] = [
+  {
+    id: '101',
+    recipient: 'GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ',
+    totalAmount: 5_000_000_000n,
+    status: 'streaming',
+  },
+  {
+    id: '42',
+    recipient: 'GC2B262OCPB4IA7CBZ77GLL7CQK7747754S727772656372657424242',
+    totalAmount: 1_234_567_000n,
+    status: 'scheduled',
+  },
+  {
+    id: '7',
+    recipient: 'GDMOCKRECIPIENTZQ4Q7M4M6Q4M6Q4M6Q4M6Q4M6Q4M6Q4M6Q4M6',
+    totalAmount: 250_000_000n,
+    status: 'completed',
+  },
+];
+
+const galleryColumns: DataTableColumn<GalleryStream>[] = [
+  {
+    id: 'id',
+    header: 'ID',
+    sortable: true,
+    sortValue: (row) => row.id,
+    cell: (row) => <span className="font-mono font-semibold text-white">#{row.id}</span>,
+  },
+  {
+    id: 'recipient',
+    header: 'Recipient',
+    cell: (row) => <span className="font-mono">{formatAddress(row.recipient, 6)}</span>,
+  },
+  {
+    id: 'total',
+    header: 'Total amount',
+    sortable: true,
+    sortValue: (row) => row.totalAmount.toString(),
+    cell: (row) => <span className="font-mono">{formatTokenAmount(row.totalAmount, 7)} XLM</span>,
+  },
+  {
+    id: 'status',
+    header: 'Status',
+    sortable: true,
+    sortValue: (row) => row.status,
+    cell: (row) => <StatusBadge status={row.status} />,
+  },
+];
+
+// ---------------------------------------------------------------------------
 // Gallery
 // ---------------------------------------------------------------------------
 
 export default function UiGallery() {
   const [loading, setLoading] = useState(false);
   const [toggled, setToggled] = useState(false);
+  const [amount, setAmount] = useState('100.0000000');
   const [modalOpen, setModalOpen] = useState(false);
+  const [selectedNetwork, setSelectedNetwork] = useState('testnet');
 
   return (
     <div className="min-h-screen bg-[#06060c] text-slate-100 selection:bg-purple-500/30 selection:text-purple-200">
@@ -260,18 +365,14 @@ export default function UiGallery() {
                 </span>
                 <input className={cn(inputClassName, 'mt-2')} placeholder="G..." defaultValue="" />
               </label>
-              <label className="block">
-                <span className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
-                  Number input
-                </span>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  defaultValue="100"
-                  className={cn(inputClassName, 'mt-2')}
+              <div>
+                <NumberInput
+                  label="Token amount (7 decimals)"
+                  decimals={7}
+                  value={amount}
+                  onValueChange={setAmount}
                 />
-              </label>
+              </div>
               <label className="block">
                 <span className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
                   Disabled input
@@ -295,16 +396,34 @@ export default function UiGallery() {
                   Must be a C... contract id.
                 </span>
               </label>
-              <label className="block">
-                <span className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
-                  Select
-                </span>
-                <select className={cn(inputClassName, 'mt-2')} defaultValue="testnet">
-                  <option value="local">Local</option>
-                  <option value="testnet">Testnet</option>
-                  <option value="mainnet">Mainnet</option>
-                </select>
-              </label>
+              <Select
+                label="Select"
+                options={[
+                  { value: 'local', label: 'Local' },
+                  { value: 'testnet', label: 'Testnet' },
+                  { value: 'mainnet', label: 'Mainnet' },
+                ]}
+                value={selectedNetwork}
+                onChange={setSelectedNetwork}
+              />
+              <Select
+                label="Disabled select"
+                options={[
+                  { value: 'xlm', label: 'XLM (Native)' },
+                  { value: 'usdc', label: 'USDC' },
+                ]}
+                value="xlm"
+                disabled
+              />
+              <Select
+                label="Error select"
+                options={[
+                  { value: 'xlm', label: 'XLM (Native)' },
+                  { value: 'usdc', label: 'USDC' },
+                ]}
+                placeholder="Choose a token"
+                error="Select a token."
+              />
               <label className="block">
                 <span className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
                   Textarea
@@ -316,6 +435,33 @@ export default function UiGallery() {
                 />
               </label>
             </div>
+          </GallerySection>
+
+          {/* -------------------------------------------------- Spinners */}
+          <GallerySection
+            title="Spinners"
+            description="Busy indicators in three sizes. They inherit the current colour and stop animating when the user prefers reduced motion."
+          >
+            <Row label="Sizes">
+              <Spinner size="sm" />
+              <Spinner size="md" />
+              <Spinner size="lg" />
+            </Row>
+            <div className="border-t border-slate-900" />
+            <Row label="Inside a button">
+              <button
+                type="button"
+                disabled
+                className={cn(buttonBase, buttonVariants.primary, buttonSizes.md)}
+              >
+                <Spinner size="sm" label="Submitting transaction" /> Submitting
+              </button>
+            </Row>
+            <div className="border-t border-slate-900" />
+            <Row label="Colour inheritance">
+              <Spinner label="Signing transaction" className="text-cyan-400" />
+              <span className="text-xs text-slate-500">status role, cyan current colour</span>
+            </Row>
           </GallerySection>
 
           {/* -------------------------------------------------- Badges */}
@@ -349,6 +495,55 @@ export default function UiGallery() {
                 <span className="h-2 w-2 rounded-full bg-rose-500" /> Wallet not connected
               </span>
             </Row>
+          </GallerySection>
+
+          {/* -------------------------------------------------- Data table */}
+          <GallerySection
+            title="Data table"
+            description="Typed columns with internal sorting. Sortable headers cycle ascending/descending and publish aria-sort; loading and empty states are caller-provided slots."
+          >
+            <DataTable
+              caption="Example streams"
+              columns={galleryColumns}
+              rows={galleryStreams}
+              getRowKey={(row) => row.id}
+            />
+            <div className="mt-6 grid gap-4 sm:grid-cols-2">
+              <div>
+                <p className="mb-2 text-xs font-semibold tracking-wider text-slate-500 uppercase">
+                  Empty slot
+                </p>
+                <DataTable
+                  caption="Empty streams table"
+                  columns={galleryColumns}
+                  rows={[]}
+                  getRowKey={(row) => row.id}
+                  emptyState={
+                    <div className="rounded-2xl border border-slate-900 bg-slate-950/40 p-6 text-center text-sm text-slate-400">
+                      No streams found for this address.
+                    </div>
+                  }
+                />
+              </div>
+              <div>
+                <p className="mb-2 text-xs font-semibold tracking-wider text-slate-500 uppercase">
+                  Loading slot
+                </p>
+                <DataTable
+                  caption="Loading streams table"
+                  columns={galleryColumns}
+                  rows={[]}
+                  getRowKey={(row) => row.id}
+                  loading
+                  loadingState={
+                    <div className="space-y-3 rounded-2xl border border-slate-900 bg-slate-950/40 p-6">
+                      <Skeleton height="1.25rem" width="30%" rounded="sm" />
+                      <Skeleton height="0.75rem" width="60%" rounded="sm" />
+                    </div>
+                  }
+                />
+              </div>
+            </div>
           </GallerySection>
 
           {/* -------------------------------------------------- Alerts */}
@@ -411,6 +606,43 @@ export default function UiGallery() {
                 </button>
               </div>
             </Modal>
+          </GallerySection>
+
+          {/* -------------------------------------------------- Tooltips & popovers */}
+          <GallerySection
+            title="Tooltips & popovers"
+            description="Reveal the full value of truncated addresses on hover or keyboard focus, or open a copyable panel."
+          >
+            <div className="grid gap-6 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-900 bg-slate-950/40 p-5">
+                <h3 className="text-sm font-bold text-white">Tooltip</h3>
+                <p className="mt-2 text-xs text-slate-400">
+                  Hover or focus the truncated address to reveal its full value.
+                </p>
+                <Tooltip content={sampleContractAddress} side="top" align="start">
+                  <span className="mt-4 max-w-full truncate font-mono text-sm text-cyan-300">
+                    {formatAddress(sampleContractAddress, 6)}
+                  </span>
+                </Tooltip>
+              </div>
+              <div className="rounded-xl border border-slate-900 bg-slate-950/40 p-5">
+                <h3 className="text-sm font-bold text-white">Popover</h3>
+                <p className="mt-2 text-xs text-slate-400">
+                  Open the panel to inspect and copy the full contract address.
+                </p>
+                <Popover
+                  label="Full contract address"
+                  trigger="Show full address"
+                  triggerLabel="Show full contract address"
+                  className="mt-4"
+                >
+                  <p className="font-mono text-xs break-all text-slate-200">
+                    {sampleContractAddress}
+                  </p>
+                  <CopyValue value={sampleContractAddress} />
+                </Popover>
+              </div>
+            </div>
           </GallerySection>
 
           {/* -------------------------------------------------- Surfaces */}
