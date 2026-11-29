@@ -4,24 +4,40 @@ export {
   Alert,
   Button,
   Card,
+  Dialog,
   Input,
+  Modal,
+  NumberInput,
   ProgressBar,
+  Select,
   Skeleton,
+  Spinner,
   StatusBadge,
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
+  sanitizeNumberInput,
 } from './primitives';
 export type {
   AlertProps,
   AlertTone,
   ButtonProps,
   CardProps,
+  FieldSize,
+  FieldVariant,
   InputProps,
+  ModalProps,
+  NumberInputProps,
   ProgressBarProps,
+  SelectOption,
+  SelectProps,
+  SelectSize,
+  SelectVariant,
   SkeletonProps,
   SkeletonRounded,
+  SpinnerProps,
+  SpinnerSize,
   StatusBadgeProps,
   StatusBadgeStatus,
   TabsContentProps,
@@ -29,6 +45,18 @@ export type {
   TabsProps,
   TabsTriggerProps,
 } from './primitives';
+export { ToastProvider, useToast } from './toast';
+export type {
+  ToastContextValue,
+  ToastOptions,
+  ToastProviderProps,
+  ToastRecord,
+  ToastVariant,
+} from './toast';
+export { DataTable } from './DataTable';
+export type { DataTableColumn, DataTableProps, DataTableSort, SortDirection } from './DataTable';
+export { Popover, Tooltip } from './overlays';
+export type { OverlayAlign, OverlaySide, PopoverProps, TooltipProps } from './overlays';
 export { Header } from './components/Header';
 export { Footer } from './components/Footer';
 export { Logo } from './components/Logo';

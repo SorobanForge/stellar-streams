@@ -9,15 +9,17 @@
     "lint": "eslint src --ext .ts,.tsx",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+
+    "test:coverage": "vitest run --coverage",
     "test:components": "vitest run"
   },
   "dependencies": {
     "@stellar-starter-kit/contracts": "workspace:*",
     "@stellar-starter-kit/types": "workspace:*",
     "clsx": "^2.1.1",
-    "tailwind-merge": "^3.6.0",
+    "tailwind-merge": "^3.7.1",
     "lucide-react": "^0.395.0",
-    "framer-motion": "^12.42.2"
+    "framer-motion": "^14.14.0"
   },
   "peerDependencies": {
     "next": ">=15.0.0",
@@ -27,15 +29,17 @@
   "devDependencies": {
     "@stellar-starter-kit/tsconfig": "workspace:*",
     "@stellar-starter-kit/eslint-config": "workspace:*",
-    "@testing-library/react": "^16.3.0",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^26.1.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "jsdom": "^27.0.0",
-    "next": "^16.4.5",
+    "next": "^16.4.6",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.12",
+
+    "@vitest/coverage-v8": "^4.1.12"
   }
 }

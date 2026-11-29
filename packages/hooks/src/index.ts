@@ -15,6 +15,12 @@ import {
 } from './optimistic.js';
 
 export * from './splits.js';
+export * from './escrow.js';
+export * from './token-metadata.js';
+// `useEscrow.ts` repeats the `EscrowId` type, so its names are re-exported
+// explicitly to keep the barrel free of ambiguous star exports.
+export { isEscrowFinal, useEscrow } from './useEscrow.js';
+export type { UseEscrowOptions, UseEscrowResult } from './useEscrow.js';
 export type { MutationOptions, MutationResult, MutationStatus } from './mutation.js';
 
 /** Tracks browser connectivity as a lightweight proxy for network status. */
@@ -73,6 +79,10 @@ export interface UseStreamResult {
    * "reconnecting" hint instead of blanking the stream.
    */
   isStale: boolean;
+  /** `true` while interval polling is active (enabled and tab is visible). */
+  isPolling: boolean;
+  /** Unix timestamp (ms) of the last successful load, or `null` if none yet. */
+  lastUpdatedAt: number | null;
   refresh: () => Promise<void>;
 }
 
@@ -111,6 +121,8 @@ export function useStream(
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isStale, setIsStale] = useState(false);
+  const [isPolling, setIsPolling] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const mounted = useRef(true);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   // Last value read from the chain; pending mutations are overlaid on it.
@@ -137,6 +149,7 @@ export function useStream(
         setClaimable(0n);
         setError(null);
         setIsStale(false);
+        setLastUpdatedAt(null);
         setLoading(false);
         return;
       }
@@ -163,6 +176,7 @@ export function useStream(
             setClaimable(nextClaimable);
             setError(null);
             setIsStale(false);
+            setLastUpdatedAt(Date.now());
             return;
           } catch (err) {
             if (!mounted.current) return;
@@ -209,61 +223,64 @@ export function useStream(
   // Handle polling with visibility awareness
   useEffect(() => {
     // Skip during SSR or when polling is disabled
-    if (typeof window === 'undefined' || !pollMs || !client || id === null) return;
+    if (typeof window === 'undefined' || !pollMs || pollMs <= 0 || !client || id === null) {
+      setIsPolling(false);
+      return;
+    }
 
-    // Set up initial polling
-    const startPolling = () => {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-      }
-      timerRef.current = setInterval(() => void refresh(), pollMs);
-      // Initial refresh already handled by the separate useEffect above
-    };
-
-    // Stop polling
-    const stopPolling = () => {
+    const clearTimer = () => {
       if (timerRef.current) {
         clearInterval(timerRef.current);
         timerRef.current = null;
       }
     };
 
+    const startPolling = () => {
+      clearTimer();
+      timerRef.current = setInterval(() => void refresh(), pollMs);
+      setIsPolling(true);
+    };
+
+    const stopPolling = () => {
+      clearTimer();
+      setIsPolling(false);
+    };
+
     // Handle visibility changes
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         // Resume polling with immediate refresh
-        stopPolling();
-        void refresh(); // Immediate refresh
-        startPolling(); // Then start regular polling
+        clearTimer();
+        void refresh();
+        startPolling();
       } else if (document.visibilityState === 'hidden') {
         // Pause polling when tab is hidden
         stopPolling();
       }
     };
 
-    // Start polling assuming we begin visible (will be corrected on first visibilitychange if needed)
-    startPolling();
+    const isVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+    if (isVisible) {
+      startPolling();
+    } else {
+      stopPolling();
+    }
 
-    // Set up visibility change listener if document is available
-    if (document) {
+    if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
-
-      // Handle initial state (in case we start hidden)
-      if (document.visibilityState === 'hidden') {
-        stopPolling();
-      }
     }
 
     // Cleanup
     return () => {
-      stopPolling();
-      if (document) {
+      clearTimer();
+      if (mounted.current) setIsPolling(false);
+      if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
   }, [pollMs, refresh, client, id]);
 
-  return { stream, claimable, loading, error, isStale, refresh };
+  return { stream, claimable, loading, error, isStale, isPolling, lastUpdatedAt, refresh };
 }
 
 export type StreamMutationOptions = MutationOptions;
@@ -283,6 +300,12 @@ export function useCreateStream(
 
 /** Amount being withdrawn, in the token's smallest unit. */
 export type WithdrawAmount = bigint | number | string;
+
+/** Per-call options for the sender controls (pause and resume). */
+export interface StreamControlOptions {
+  /** Aborts the wallet prompt, submission, and confirmation poll for this call. */
+  signal?: AbortSignal;
+}
 
 export type WithdrawStreamResult = StreamMutationResult<[StreamId, amount?: WithdrawAmount]>;
 
@@ -359,6 +382,200 @@ export function useCancelStream(
     }
   }, []);
   return useContractMutation<StreamsClient, [StreamId]>(client, run, options);
+}
+
+/** A stream total accepted by `reduce_stream`, in the token's smallest unit. */
+export type StreamTotal = bigint | number | string;
+
+/** Inputs for `reduce_stream`: the stream to shrink and its new total. */
+export interface ReduceStreamParams {
+  /** Stream whose total should be reduced. */
+  id: StreamId;
+  /** New total, in the token's smallest unit. Must not be negative. */
+  newTotal: StreamTotal;
+}
+
+/**
+ * The `reduce_stream` write the hook uses. The SDK does not expose it yet, so
+ * the hook is typed structurally (like the split hooks): a client whose
+ * `reduceStream(id, newTotal)` submits the transaction satisfies it, and a
+ * future `StreamsClient.reduceStream` needs no change here.
+ */
+export interface ReduceStreamsClientLike {
+  reduceStream(id: StreamId, newTotal: bigint): Promise<{ hash: string }>;
+}
+
+/**
+ * Partially cancels a stream by lowering its total without cancelling it.
+ *
+ * Only the stream's sender may reduce it, and the contract rejects a total
+ * below what has already vested (`ReductionBelowVested`) or one that is not a
+ * reduction (`InvalidReduction`); the hook leaves those decisions to the
+ * contract. It only refuses a negative total locally, which cannot be a valid
+ * amount and should never reach the network.
+ *
+ * While the write is in flight, every mounted `useStream` for the id shows the
+ * new `totalAmount`. A confirmed transaction refetches those readers before the
+ * optimistic value is dropped, and a failed one rolls the display back.
+ */
+export function useReduceStream(
+  client: ReduceStreamsClientLike | null,
+  options: StreamMutationOptions = {},
+): StreamMutationResult<[ReduceStreamParams]> {
+  const run = useCallback(async (streams: ReduceStreamsClientLike, params: ReduceStreamParams) => {
+    let newTotal: bigint;
+    try {
+      newTotal = BigInt(params.newTotal);
+    } catch {
+      throw new Error('Stream total must be a whole number of base units');
+    }
+    if (newTotal < 0n) {
+      throw new Error('Stream total cannot be negative');
+    }
+
+    const key = String(params.id);
+    const opId = pushOptimistic(streams, key, () => ({ totalAmount: newTotal.toString() }));
+    try {
+      const result = await streams.reduceStream(params.id, newTotal);
+      settleOptimistic(streams, key, opId);
+      void notifyOptimisticRefresh(streams, key);
+      return result;
+    } catch (err) {
+      rollbackOptimistic(streams, key, opId);
+      throw err;
+    }
+  }, []);
+  return useContractMutation<ReduceStreamsClientLike, [ReduceStreamParams]>(client, run, options);
+}
+
+/**
+ * Pauses accrual for a stream. Only the sender can authorize it.
+ *
+ * The stream is marked paused optimistically in every mounted
+ * `useStream` for the id, then reconciled by a refetch on success or rolled
+ * back on failure.
+ */
+export function usePauseStream(
+  client: StreamsClient | null,
+  options: StreamMutationOptions = {},
+): StreamMutationResult<[StreamId, controlOptions?: StreamControlOptions]> {
+  const run = useCallback(
+    async (streams: StreamsClient, id: StreamId, controlOptions?: StreamControlOptions) => {
+      const key = String(id);
+      const now = Math.floor(Date.now() / 1000);
+      const opId = pushOptimistic(streams, key, () => ({ pausedAt: now }));
+      try {
+        const result = controlOptions
+          ? await streams.pause(id, controlOptions)
+          : await streams.pause(id);
+        settleOptimistic(streams, key, opId);
+        void notifyOptimisticRefresh(streams, key);
+        return result;
+      } catch (err) {
+        rollbackOptimistic(streams, key, opId);
+        throw err;
+      }
+    },
+    [],
+  );
+  return useContractMutation<StreamsClient, [StreamId, controlOptions?: StreamControlOptions]>(
+    client,
+    run,
+    options,
+  );
+}
+
+/**
+ * Resumes accrual for a stream. Only the sender can authorize it.
+ *
+ * The stream is marked resumed optimistically in every mounted
+ * `useStream` for the id, then reconciled by a refetch on success or rolled
+ * back on failure.
+ */
+export function useResumeStream(
+  client: StreamsClient | null,
+  options: StreamMutationOptions = {},
+): StreamMutationResult<[StreamId, controlOptions?: StreamControlOptions]> {
+  const run = useCallback(
+    async (streams: StreamsClient, id: StreamId, controlOptions?: StreamControlOptions) => {
+      const key = String(id);
+      const now = Math.floor(Date.now() / 1000);
+      const opId = pushOptimistic(streams, key, (stream) => {
+        const added = stream.pausedAt ? Math.max(0, now - stream.pausedAt) : 0;
+        return {
+          pausedAt: null,
+          totalPaused: (stream.totalPaused ?? 0) + added,
+        };
+      });
+      try {
+        const result = controlOptions
+          ? await streams.resume(id, controlOptions)
+          : await streams.resume(id);
+        settleOptimistic(streams, key, opId);
+        void notifyOptimisticRefresh(streams, key);
+        return result;
+      } catch (err) {
+        rollbackOptimistic(streams, key, opId);
+        throw err;
+      }
+    },
+    [],
+  );
+  return useContractMutation<StreamsClient, [StreamId, controlOptions?: StreamControlOptions]>(
+    client,
+    run,
+    options,
+  );
+}
+
+/** Arguments for {@link useTopUpStream}. */
+export interface TopUpStreamArgs {
+  /** Stream id as `bigint`, `number`, or decimal string. */
+  id: StreamId;
+  /** Amount to add, in the token's smallest unit, as a positive integer. */
+  amount: TopUpAmount;
+}
+
+/** A top-up amount in the token's smallest unit. */
+export type TopUpAmount = bigint | number | string;
+
+/** Alias for {@link TopUpStreamArgs}, kept for earlier callers. */
+export type TopUpStreamParams = TopUpStreamArgs;
+
+/**
+ * Adds funds to a stream, extending its schedule at the current payment rate.
+ *
+ * Only the stream's sender may top it up, and the contract rejects a cancelled
+ * or completed stream (`ALREADY_CANCELLED`, `STREAM_COMPLETED`) or an amount
+ * that would overflow (`AMOUNT_OVERFLOW`). Those decisions stay in the
+ * contract; the hook only rejects a non-positive or non-integer amount locally,
+ * which can never be a valid top-up and should not open a wallet prompt.
+ *
+ * A confirmed transaction asks every mounted `useStream` for the id to refetch
+ * so the new total and end date appear without waiting for a poll. There is no
+ * optimistic total: the new total depends on the contract's rounding.
+ */
+export function useTopUpStream(
+  client: StreamsClient | null,
+  options: StreamMutationOptions = {},
+): StreamMutationResult<[TopUpStreamArgs]> {
+  const run = useCallback(async (streams: StreamsClient, params: TopUpStreamArgs) => {
+    let amount: bigint;
+    const message = `Must be a positive integer greater than zero, in the token's smallest unit, got: ${String(params.amount)}`;
+    try {
+      amount = BigInt(params.amount);
+    } catch {
+      throw new Error(message);
+    }
+    if (amount <= 0n) {
+      throw new Error(message);
+    }
+
+    const result = await streams.topUp(params.id, amount);
+    void notifyOptimisticRefresh(streams, String(params.id));
+    return result;
+  }, []);
+  return useContractMutation<StreamsClient, [TopUpStreamArgs]>(client, run, options);
 }
 
 export interface UseStreamsResult {

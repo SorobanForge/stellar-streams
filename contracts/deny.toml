@@ -25,6 +25,15 @@ ignore = [
     # This is only used in the test/host environment, not in the shipped contract WASM.
     # Revisit when upgrading to soroban-sdk 28+ which may have a newer crypto-bigint.
     { id = "RUSTSEC-2026-0387", reason = "transitive soroban host/test-only dep; not in shipped WASM" },
+    # curve25519-dalek AVX-512 backend arithmetic bug (RUSTSEC-2026-0620). The
+    # advisory only applies when the AVX-512 backend is selected (nightly, or
+    # an explicit avx512 target feature). Contracts build for wasm32v1-none and
+    # the host tests run on stable without AVX-512 target features, so that
+    # backend is never used here. curve25519-dalek 4.1.3 (via ed25519-dalek 2)
+    # has no patched 4.x release, and soroban-env-host 27 accepts >=4.1.3, which
+    # makes cargo deduplicate onto 4.1.3 rather than the patched 5.1.0.
+    # Revisit when upgrading soroban-sdk.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend not enabled in wasm or host builds; no patched 4.x release" },
 ]
 
 [licenses]
@@ -72,7 +81,12 @@ skip = [
     { crate = "darling_macro" },
     { crate = "digest" },
     { crate = "fiat-crypto" },
+    # proptest 1.12 (dev-only) pulls rand 0.10/getrandom 0.4 alongside the
+    # soroban host tree's rand_core 0.6/getrandom 0.2. Neither reaches the
+    # shipped WASM; upstream has not unified on a single rand generation.
+    { crate = "getrandom" },
     { crate = "hashbrown" },
+    { crate = "rand_core" },
     { crate = "stellar-strkey" },
     { crate = "syn" },
 ]
