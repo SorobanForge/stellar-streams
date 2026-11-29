@@ -18,7 +18,6 @@ import {
   Pause,
   Play,
   ChevronDown,
-  History,
   MinusCircle,
   PlusCircle,
 } from 'lucide-react';

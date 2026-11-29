@@ -251,6 +251,40 @@ updating state or firing callbacks late.
 
 ---
 
+## `useReduceStream`
+
+Partially cancels a stream (`reduce_stream`): the sender lowers the total
+without cancelling the schedule, and the contract refunds the difference less
+anything already vested.
+
+- `client` — a `ReduceStreamsClientLike | null` exposing
+  `reduceStream(id, newTotal)`. Pass `null` to disable writes.
+- `options` — optional `onSuccess` / `onError` callbacks, like the other hooks.
+
+`mutate({ id, newTotal })` submits the reduction. `newTotal` is in the token's
+smallest unit and may be a `bigint`, number or string. A negative total is
+rejected locally (the contract can never accept it); every other rule —
+`ReductionBelowVested`, `InvalidReduction`, sender-only — is enforced by the
+contract and surfaces through `error` and `errorCode`.
+
+While the write is in flight every mounted `useStream` for the id shows the new
+`totalAmount`. A confirmed transaction refetches those readers before the
+optimistic value is dropped, and a failed one rolls the display back.
+
+```tsx
+const reduce = useReduceStream(client, {
+  onSuccess: () => setNotice('Stream reduced'),
+});
+
+await reduce.mutate({ id: streamId, newTotal: 250_000_000n });
+```
+
+The SDK does not expose `reduce_stream` yet, so the hook accepts a structural
+client (`ReduceStreamsClientLike`); nothing changes here once
+`StreamsClient.reduceStream(id, newTotal)` ships.
+
+---
+
 ## Splits
 
 `packages/hooks` mirrors the stream data layer for the `splits` contract. The
@@ -368,8 +402,10 @@ import { useStream, useStreams, useStellarNetworkStatus } from '@stellar-starter
 The package has no default exports or additional entry points. Its named
 exports are the stream hooks (`useStream`, `useStreams`, `useCreateStream`,
 `useWithdrawStream`, `useCancelStream`, `usePauseStream`, `useResumeStream`,
-`useTopUpStream`), the split hooks (`useSplit`, `useSplits`, `useCreateSplit`,
-`useDistributeSplit`), and `useStellarNetworkStatus`.
+`useTopUpStream`, `useReduceStream`), the split hooks (`useSplit`, `useSplits`,
+`useCreateSplit`, `useDistributeSplit`), the escrow hooks (`useCreateEscrow`,
+`useFundEscrow`, `useReleaseEscrow`, `useRefundEscrow`, `useCancelEscrow`), and
+`useStellarNetworkStatus`.
 
 ---
 

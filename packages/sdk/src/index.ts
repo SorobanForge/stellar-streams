@@ -2283,41 +2283,6 @@ export class StreamsClient extends SorobanClient {
   }
 
   /**
-   * Add funds to an existing stream, extending its schedule so the payment
-   * rate stays the same. Only the stream's sender may top it up, and the stream
-   * must still be streaming — cancelled and completed streams are rejected.
-   *
-   * `amount` is in the token's smallest unit, as a positive decimal integer
-   * string (or a `bigint`). It is validated before a transaction is built or a
-   * wallet prompt is opened, and encoded as the contract's `i128` argument.
-   *
-   * @param id - Stream id as `bigint`, `number`, or decimal string.
-   * @param amount - Positive amount to add, in the token's smallest unit.
-   * @param opts - per-call write options; `opts.signal` aborts the prompt, submission and poll.
-   * @returns The hash of the confirmed transaction.
-   * @throws Error when `amount` is not a positive decimal integer that fits in
-   *   an `i128`, or no `publicKey` / `signTransaction` was configured.
-   * @throws StreamsError when the contract rejects the call — `STREAM_NOT_FOUND`,
-   *   `UNAUTHORIZED`, `STREAM_COMPLETED` or `AMOUNT_OVERFLOW`.
-   * @example
-   * ```typescript
-   * const { hash } = await client.topUp(stream.id, '1000000000'); // 100 XLM
-   * ```
-   */
-  async topUp<O extends WriteOptions = WriteOptions>(
-    id: bigint | number | string,
-    amount: string | bigint,
-    opts: O = {} as O,
-  ): Promise<WriteResultFor<O>> {
-    const value = parseAmount(amount.toString());
-    return this.invoke(
-      'top_up',
-      [nativeToScVal(BigInt(id), { type: 'u64' }), nativeToScVal(value, { type: 'i128' })],
-      opts,
-    );
-  }
-
-  /**
    * Reduce a stream's total deposit, refunding the difference to the sender.
    * Only the sender may reduce a stream. `newTotal` is the new total amount in
    * the token's smallest unit, as a positive decimal integer string (or a

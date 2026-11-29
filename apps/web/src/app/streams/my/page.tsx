@@ -54,7 +54,8 @@ export function ReceivedStreamCard({ stream, now }: { stream: Stream; now: numbe
           <p className="font-mono text-sm font-bold text-white">Stream #{stream.id}</p>
           <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span>
-              From <span className="font-mono text-slate-300">{formatAddress(stream.sender, 6)}</span>
+              From{' '}
+              <span className="font-mono text-slate-300">{formatAddress(stream.sender, 6)}</span>
             </span>
             <CopyButton value={stream.sender} label="sender address" />
           </p>

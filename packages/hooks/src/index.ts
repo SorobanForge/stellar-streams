@@ -533,51 +533,14 @@ export interface TopUpStreamArgs {
   /** Stream id as `bigint`, `number`, or decimal string. */
   id: StreamId;
   /** Amount to add, in the token's smallest unit, as a positive integer. */
-  amount: WithdrawAmount;
-}
-
-/**
- * Adds to a stream's deposit without changing its payment rate. Only the
- * sender can authorize it.
- *
- * The amount is validated as a positive integer before any transaction is
- * built, so a typo fails with a readable message instead of an SDK error after
- * a wallet prompt. Contract rejections such as `STREAM_COMPLETED` and
- * `AMOUNT_OVERFLOW` surface unchanged through `error`.
- */
-export function useTopUpStream(
-  client: StreamsClient | null,
-  options: StreamMutationOptions = {},
-): StreamMutationResult<[TopUpStreamArgs]> {
-  const run = useCallback(async (streams: StreamsClient, { id, amount }: TopUpStreamArgs) => {
-    let parsed: bigint;
-    try {
-      parsed = BigInt(amount);
-    } catch {
-      throw new Error(
-        `Must be a positive integer amount in the token's smallest unit, got: ${String(amount)}`,
-      );
-    }
-    if (parsed <= 0n) {
-      throw new Error(
-        `Must be a positive integer amount in the token's smallest unit, got: ${String(amount)}`,
-      );
-    }
-    return streams.topUp(id, parsed);
-  }, []);
-  return useContractMutation<StreamsClient, [TopUpStreamArgs]>(client, run, options);
+  amount: TopUpAmount;
 }
 
 /** A top-up amount in the token's smallest unit. */
 export type TopUpAmount = bigint | number | string;
 
-/** Inputs for `top_up`: the stream to extend and the amount to add. */
-export interface TopUpStreamParams {
-  /** Stream that receives the additional funds. */
-  id: StreamId;
-  /** Amount to add, in the token's smallest unit. Must be greater than zero. */
-  amount: TopUpAmount;
-}
+/** Alias for {@link TopUpStreamArgs}, kept for earlier callers. */
+export type TopUpStreamParams = TopUpStreamArgs;
 
 /**
  * Adds funds to a stream, extending its schedule at the current payment rate.
@@ -595,23 +558,24 @@ export interface TopUpStreamParams {
 export function useTopUpStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[TopUpStreamParams]> {
-  const run = useCallback(async (streams: StreamsClient, params: TopUpStreamParams) => {
+): StreamMutationResult<[TopUpStreamArgs]> {
+  const run = useCallback(async (streams: StreamsClient, params: TopUpStreamArgs) => {
     let amount: bigint;
+    const message = `Must be a positive integer greater than zero, in the token's smallest unit, got: ${String(params.amount)}`;
     try {
       amount = BigInt(params.amount);
     } catch {
-      throw new Error('Top-up amount must be a whole number of base units');
+      throw new Error(message);
     }
     if (amount <= 0n) {
-      throw new Error('Top-up amount must be greater than zero');
+      throw new Error(message);
     }
 
     const result = await streams.topUp(params.id, amount);
     void notifyOptimisticRefresh(streams, String(params.id));
     return result;
   }, []);
-  return useContractMutation<StreamsClient, [TopUpStreamParams]>(client, run, options);
+  return useContractMutation<StreamsClient, [TopUpStreamArgs]>(client, run, options);
 }
 
 export interface UseStreamsResult {
