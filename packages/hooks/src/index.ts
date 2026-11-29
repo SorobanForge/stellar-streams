@@ -301,6 +301,12 @@ export function useCreateStream(
 /** Amount being withdrawn, in the token's smallest unit. */
 export type WithdrawAmount = bigint | number | string;
 
+/** Per-call options for the sender controls (pause and resume). */
+export interface StreamControlOptions {
+  /** Aborts the wallet prompt, submission, and confirmation poll for this call. */
+  signal?: AbortSignal;
+}
+
 export type WithdrawStreamResult = StreamMutationResult<[StreamId, amount?: WithdrawAmount]>;
 
 /**
@@ -452,22 +458,31 @@ export function useReduceStream(
 export function usePauseStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[StreamId]> {
-  const run = useCallback(async (streams: StreamsClient, id: StreamId) => {
-    const key = String(id);
-    const now = Math.floor(Date.now() / 1000);
-    const opId = pushOptimistic(streams, key, () => ({ pausedAt: now }));
-    try {
-      const result = await streams.pause(id);
-      settleOptimistic(streams, key, opId);
-      void notifyOptimisticRefresh(streams, key);
-      return result;
-    } catch (err) {
-      rollbackOptimistic(streams, key, opId);
-      throw err;
-    }
-  }, []);
-  return useContractMutation<StreamsClient, [StreamId]>(client, run, options);
+): StreamMutationResult<[StreamId, controlOptions?: StreamControlOptions]> {
+  const run = useCallback(
+    async (streams: StreamsClient, id: StreamId, controlOptions?: StreamControlOptions) => {
+      const key = String(id);
+      const now = Math.floor(Date.now() / 1000);
+      const opId = pushOptimistic(streams, key, () => ({ pausedAt: now }));
+      try {
+        const result = controlOptions
+          ? await streams.pause(id, controlOptions)
+          : await streams.pause(id);
+        settleOptimistic(streams, key, opId);
+        void notifyOptimisticRefresh(streams, key);
+        return result;
+      } catch (err) {
+        rollbackOptimistic(streams, key, opId);
+        throw err;
+      }
+    },
+    [],
+  );
+  return useContractMutation<StreamsClient, [StreamId, controlOptions?: StreamControlOptions]>(
+    client,
+    run,
+    options,
+  );
 }
 
 /**
@@ -480,40 +495,52 @@ export function usePauseStream(
 export function useResumeStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[StreamId]> {
-  const run = useCallback(async (streams: StreamsClient, id: StreamId) => {
-    const key = String(id);
-    const now = Math.floor(Date.now() / 1000);
-    const opId = pushOptimistic(streams, key, (stream) => {
-      const added = stream.pausedAt ? Math.max(0, now - stream.pausedAt) : 0;
-      return {
-        pausedAt: null,
-        totalPaused: (stream.totalPaused ?? 0) + added,
-      };
-    });
-    try {
-      const result = await streams.resume(id);
-      settleOptimistic(streams, key, opId);
-      void notifyOptimisticRefresh(streams, key);
-      return result;
-    } catch (err) {
-      rollbackOptimistic(streams, key, opId);
-      throw err;
-    }
-  }, []);
-  return useContractMutation<StreamsClient, [StreamId]>(client, run, options);
+): StreamMutationResult<[StreamId, controlOptions?: StreamControlOptions]> {
+  const run = useCallback(
+    async (streams: StreamsClient, id: StreamId, controlOptions?: StreamControlOptions) => {
+      const key = String(id);
+      const now = Math.floor(Date.now() / 1000);
+      const opId = pushOptimistic(streams, key, (stream) => {
+        const added = stream.pausedAt ? Math.max(0, now - stream.pausedAt) : 0;
+        return {
+          pausedAt: null,
+          totalPaused: (stream.totalPaused ?? 0) + added,
+        };
+      });
+      try {
+        const result = controlOptions
+          ? await streams.resume(id, controlOptions)
+          : await streams.resume(id);
+        settleOptimistic(streams, key, opId);
+        void notifyOptimisticRefresh(streams, key);
+        return result;
+      } catch (err) {
+        rollbackOptimistic(streams, key, opId);
+        throw err;
+      }
+    },
+    [],
+  );
+  return useContractMutation<StreamsClient, [StreamId, controlOptions?: StreamControlOptions]>(
+    client,
+    run,
+    options,
+  );
+}
+
+/** Arguments for {@link useTopUpStream}. */
+export interface TopUpStreamArgs {
+  /** Stream id as `bigint`, `number`, or decimal string. */
+  id: StreamId;
+  /** Amount to add, in the token's smallest unit, as a positive integer. */
+  amount: TopUpAmount;
 }
 
 /** A top-up amount in the token's smallest unit. */
 export type TopUpAmount = bigint | number | string;
 
-/** Inputs for `top_up`: the stream to extend and the amount to add. */
-export interface TopUpStreamParams {
-  /** Stream that receives the additional funds. */
-  id: StreamId;
-  /** Amount to add, in the token's smallest unit. Must be greater than zero. */
-  amount: TopUpAmount;
-}
+/** Alias for {@link TopUpStreamArgs}, kept for earlier callers. */
+export type TopUpStreamParams = TopUpStreamArgs;
 
 /**
  * Adds funds to a stream, extending its schedule at the current payment rate.
@@ -531,23 +558,24 @@ export interface TopUpStreamParams {
 export function useTopUpStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[TopUpStreamParams]> {
-  const run = useCallback(async (streams: StreamsClient, params: TopUpStreamParams) => {
+): StreamMutationResult<[TopUpStreamArgs]> {
+  const run = useCallback(async (streams: StreamsClient, params: TopUpStreamArgs) => {
     let amount: bigint;
+    const message = `Must be a positive integer greater than zero, in the token's smallest unit, got: ${String(params.amount)}`;
     try {
       amount = BigInt(params.amount);
     } catch {
-      throw new Error('Top-up amount must be a whole number of base units');
+      throw new Error(message);
     }
     if (amount <= 0n) {
-      throw new Error('Top-up amount must be greater than zero');
+      throw new Error(message);
     }
 
     const result = await streams.topUp(params.id, amount);
     void notifyOptimisticRefresh(streams, String(params.id));
     return result;
   }, []);
-  return useContractMutation<StreamsClient, [TopUpStreamParams]>(client, run, options);
+  return useContractMutation<StreamsClient, [TopUpStreamArgs]>(client, run, options);
 }
 
 export interface UseStreamsResult {
