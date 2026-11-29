@@ -284,6 +284,12 @@ export function useCreateStream(
 /** Amount being withdrawn, in the token's smallest unit. */
 export type WithdrawAmount = bigint | number | string;
 
+/** Per-call options for the sender controls (pause and resume). */
+export interface StreamControlOptions {
+  /** Aborts the wallet prompt, submission, and confirmation poll for this call. */
+  signal?: AbortSignal;
+}
+
 export type WithdrawStreamResult = StreamMutationResult<[StreamId, amount?: WithdrawAmount]>;
 
 /**
@@ -371,22 +377,31 @@ export function useCancelStream(
 export function usePauseStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[StreamId]> {
-  const run = useCallback(async (streams: StreamsClient, id: StreamId) => {
-    const key = String(id);
-    const now = Math.floor(Date.now() / 1000);
-    const opId = pushOptimistic(streams, key, () => ({ pausedAt: now }));
-    try {
-      const result = await streams.pause(id);
-      settleOptimistic(streams, key, opId);
-      void notifyOptimisticRefresh(streams, key);
-      return result;
-    } catch (err) {
-      rollbackOptimistic(streams, key, opId);
-      throw err;
-    }
-  }, []);
-  return useContractMutation<StreamsClient, [StreamId]>(client, run, options);
+): StreamMutationResult<[StreamId, controlOptions?: StreamControlOptions]> {
+  const run = useCallback(
+    async (streams: StreamsClient, id: StreamId, controlOptions?: StreamControlOptions) => {
+      const key = String(id);
+      const now = Math.floor(Date.now() / 1000);
+      const opId = pushOptimistic(streams, key, () => ({ pausedAt: now }));
+      try {
+        const result = controlOptions
+          ? await streams.pause(id, controlOptions)
+          : await streams.pause(id);
+        settleOptimistic(streams, key, opId);
+        void notifyOptimisticRefresh(streams, key);
+        return result;
+      } catch (err) {
+        rollbackOptimistic(streams, key, opId);
+        throw err;
+      }
+    },
+    [],
+  );
+  return useContractMutation<StreamsClient, [StreamId, controlOptions?: StreamControlOptions]>(
+    client,
+    run,
+    options,
+  );
 }
 
 /**
@@ -399,28 +414,77 @@ export function usePauseStream(
 export function useResumeStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[StreamId]> {
-  const run = useCallback(async (streams: StreamsClient, id: StreamId) => {
-    const key = String(id);
-    const now = Math.floor(Date.now() / 1000);
-    const opId = pushOptimistic(streams, key, (stream) => {
-      const added = stream.pausedAt ? Math.max(0, now - stream.pausedAt) : 0;
-      return {
-        pausedAt: null,
-        totalPaused: (stream.totalPaused ?? 0) + added,
-      };
-    });
+): StreamMutationResult<[StreamId, controlOptions?: StreamControlOptions]> {
+  const run = useCallback(
+    async (streams: StreamsClient, id: StreamId, controlOptions?: StreamControlOptions) => {
+      const key = String(id);
+      const now = Math.floor(Date.now() / 1000);
+      const opId = pushOptimistic(streams, key, (stream) => {
+        const added = stream.pausedAt ? Math.max(0, now - stream.pausedAt) : 0;
+        return {
+          pausedAt: null,
+          totalPaused: (stream.totalPaused ?? 0) + added,
+        };
+      });
+      try {
+        const result = controlOptions
+          ? await streams.resume(id, controlOptions)
+          : await streams.resume(id);
+        settleOptimistic(streams, key, opId);
+        void notifyOptimisticRefresh(streams, key);
+        return result;
+      } catch (err) {
+        rollbackOptimistic(streams, key, opId);
+        throw err;
+      }
+    },
+    [],
+  );
+  return useContractMutation<StreamsClient, [StreamId, controlOptions?: StreamControlOptions]>(
+    client,
+    run,
+    options,
+  );
+}
+
+/** Arguments for {@link useTopUpStream}. */
+export interface TopUpStreamArgs {
+  /** Stream id as `bigint`, `number`, or decimal string. */
+  id: StreamId;
+  /** Amount to add, in the token's smallest unit, as a positive integer. */
+  amount: WithdrawAmount;
+}
+
+/**
+ * Adds to a stream's deposit without changing its payment rate. Only the
+ * sender can authorize it.
+ *
+ * The amount is validated as a positive integer before any transaction is
+ * built, so a typo fails with a readable message instead of an SDK error after
+ * a wallet prompt. Contract rejections such as `STREAM_COMPLETED` and
+ * `AMOUNT_OVERFLOW` surface unchanged through `error`.
+ */
+export function useTopUpStream(
+  client: StreamsClient | null,
+  options: StreamMutationOptions = {},
+): StreamMutationResult<[TopUpStreamArgs]> {
+  const run = useCallback(async (streams: StreamsClient, { id, amount }: TopUpStreamArgs) => {
+    let parsed: bigint;
     try {
-      const result = await streams.resume(id);
-      settleOptimistic(streams, key, opId);
-      void notifyOptimisticRefresh(streams, key);
-      return result;
-    } catch (err) {
-      rollbackOptimistic(streams, key, opId);
-      throw err;
+      parsed = BigInt(amount);
+    } catch {
+      throw new Error(
+        `Must be a positive integer amount in the token's smallest unit, got: ${String(amount)}`,
+      );
     }
+    if (parsed <= 0n) {
+      throw new Error(
+        `Must be a positive integer amount in the token's smallest unit, got: ${String(amount)}`,
+      );
+    }
+    return streams.topUp(id, parsed);
   }, []);
-  return useContractMutation<StreamsClient, [StreamId]>(client, run, options);
+  return useContractMutation<StreamsClient, [TopUpStreamArgs]>(client, run, options);
 }
 
 export interface UseStreamsResult {
