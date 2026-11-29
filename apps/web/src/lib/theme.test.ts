@@ -93,6 +93,12 @@ describe('applyResolvedTheme', () => {
 });
 
 describe('THEME_INIT_SCRIPT', () => {
+  it('reads the same storage key the provider writes', () => {
+    // The script keeps the key as a literal so no value is interpolated into
+    // injected HTML; this assertion is what keeps the two in sync.
+    expect(THEME_INIT_SCRIPT).toContain(`'${THEME_STORAGE_KEY}'`);
+  });
+
   const run = () => {
     // The script is injected as an inline <script>; evaluating it directly
     // exercises exactly what the browser runs before paint.

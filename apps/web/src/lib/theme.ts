@@ -82,7 +82,10 @@ export function applyResolvedTheme(
  * `<html>` on the very first frame. The try/catch keeps a blocked
  * `localStorage` from breaking the page, and a missing `matchMedia` (very old
  * browsers, some test environments) falls back to light.
+ *
+ * The storage key is written out as a literal rather than interpolated into
+ * this string: the string is injected as HTML, so nothing dynamic should flow
+ * into generated code. `theme.test.ts` asserts the literal still matches
+ * `THEME_STORAGE_KEY`.
  */
-export const THEME_INIT_SCRIPT = `(function(){try{var key=${JSON.stringify(
-  THEME_STORAGE_KEY,
-)};var stored=window.localStorage.getItem(key);var dark=!!(stored==='dark'||(stored!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches));var root=document.documentElement;root.classList.toggle('dark',dark);root.dataset.theme=dark?'dark':'light';root.style.colorScheme=dark?'dark':'light';}catch(e){}})();`;
+export const THEME_INIT_SCRIPT = `(function(){try{var stored=window.localStorage.getItem('stellar-streams-theme');var dark=!!(stored==='dark'||(stored!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches));var root=document.documentElement;root.classList.toggle('dark',dark);root.dataset.theme=dark?'dark':'light';root.style.colorScheme=dark?'dark':'light';}catch(e){}})();`;
