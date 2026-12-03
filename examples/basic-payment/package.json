@@ -18,7 +18,7 @@
   },
   "devDependencies": {
     "@stellar-starter-kit/tsconfig": "workspace:*",
-    "@types/node": "^20.0.0",
+    "@types/node": "^26.6.11",
     "tsx": "^4.0.0",
     "typescript": "^6.0.3"
   },
