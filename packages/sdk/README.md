@@ -123,26 +123,21 @@ string or `bigint`) and validate them before a wallet prompt opens. Contract
 rejections surface as `StreamsError` with codes such as `AMOUNT_OVERFLOW`,
 `REDUCTION_BELOW_VESTED` and `INVALID_REDUCTION`.
 
-### Custom Fees and Memos
+### Custom Fees
 
-Every write call accepts an optional `fee` (in stroops, as a string) and `memo`.
-A custom fee overrides the client's default base fee; the transaction is still
-assembled with the resource fee the simulation discovers. Memos may be `text`
-(exchange-style tags) or a 64-bit `id`.
+Every write call accepts an optional `fee` (in stroops, as a string). A custom
+fee overrides the client's default base fee; the transaction is still assembled
+with the resource fee the simulation discovers.
 
 ```typescript
-await client.withdraw(streamId, {
-  fee: '2500000',
-  memo: { type: 'text', value: 'INV-2026-0042' },
-});
-
-await client.createStream(params, {
-  memo: { type: 'id', value: '9007199254740993' },
-});
+await client.withdraw(streamId, { fee: '2500000' });
 ```
 
-When neither option is passed, writes keep the default fee (`1000000` stroops)
-and no memo. To cap what a caller (or the UI) may spend, set `maxFee` on the
+The protocol does not allow memos on Soroban transactions, so passing `memo`
+rejects the call before any network request.
+
+When no fee is passed, writes keep the default fee (`1000000` stroops). To cap
+what a caller (or the UI) may spend, set `maxFee` on the
 client or on an individual call — the lower of the two wins, and an over-limit
 fee fails before the wallet prompt opens:
 

@@ -53,9 +53,9 @@ describe('RPC transport calls for the dashboard read pattern', () => {
 
 function badSeqResult(): xdr.TransactionResult {
   return new xdr.TransactionResult({
-    feeCharged: xdr.Int64.fromString('0'),
+    feeCharged: 0n,
     result: xdr.TransactionResultResult.txBadSeq(),
-    ext: new xdr.TransactionResultExt(0),
+    ext: xdr.TransactionResultExt.v0(),
   });
 }
 

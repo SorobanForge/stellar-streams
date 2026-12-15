@@ -1,6 +1,7 @@
 {
   "extends": "@stellar-starter-kit/tsconfig/base.json",
   "compilerOptions": {
+    "types": ["node"],
     "outDir": "./dist",
     "rootDir": "./src",
     "module": "ESNext",
