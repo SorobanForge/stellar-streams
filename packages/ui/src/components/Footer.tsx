@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { Star, Github } from 'lucide-react';
+import { Star } from 'lucide-react';
+import { GithubIcon } from './GithubIcon';
 import { CONTRACT_VERSION } from '@stellar-starter-kit/contracts';
 import { Logo } from './Logo';
 import { REPO_URL } from '../constants';
@@ -35,7 +36,7 @@ export function Footer() {
                 className="hover:text-foreground transition-colors"
                 aria-label="GitHub Repository"
               >
-                <Github className="h-5 w-5" />
+                <GithubIcon className="h-5 w-5" />
               </a>
             </div>
           </div>

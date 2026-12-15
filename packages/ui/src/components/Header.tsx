@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import { Github, ExternalLink } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
+import { GithubIcon } from './GithubIcon';
 import Link from 'next/link';
 import { Logo } from './Logo';
 import { REPO_URL } from '../constants';
@@ -124,7 +125,7 @@ export function Header({ actions }: HeaderProps = {}) {
             className="border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground flex h-9 w-9 items-center justify-center rounded-lg border transition-colors"
             aria-label="GitHub Repository"
           >
-            <Github className="h-5 w-5" />
+            <GithubIcon className="h-5 w-5" />
           </a>
           <Link
             href="/streams"
