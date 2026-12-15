@@ -13,6 +13,10 @@ export {
   Skeleton,
   Spinner,
   StatusBadge,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   sanitizeNumberInput,
 } from './primitives';
 export type {
@@ -36,6 +40,10 @@ export type {
   SpinnerSize,
   StatusBadgeProps,
   StatusBadgeStatus,
+  TabsContentProps,
+  TabsListProps,
+  TabsProps,
+  TabsTriggerProps,
 } from './primitives';
 export { ToastProvider, useToast } from './toast';
 export type {
@@ -52,6 +60,8 @@ export type { OverlayAlign, OverlaySide, PopoverProps, TooltipProps } from './ov
 export { Header } from './components/Header';
 export { Footer } from './components/Footer';
 export { Logo } from './components/Logo';
+export { GithubIcon } from './components/GithubIcon';
+export type { GithubIconProps } from './components/GithubIcon';
 export type { LogoProps } from './components/Logo';
 
 export const UI_LIBRARY_VERSION = '0.1.0';
