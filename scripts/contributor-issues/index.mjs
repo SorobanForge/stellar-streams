@@ -8,6 +8,7 @@ import { SDK_ISSUES } from './sdk.mjs';
 import { FRONTEND_ISSUES } from './frontend.mjs';
 import { PACKAGE_ISSUES } from './packages.mjs';
 import { PLATFORM_ISSUES } from './platform.mjs';
+import { EXTENDED_ISSUES } from './extended.mjs';
 
 export const CONTRIBUTOR_ISSUES = [
   ...CONTRACT_ISSUES,
@@ -15,6 +16,7 @@ export const CONTRIBUTOR_ISSUES = [
   ...FRONTEND_ISSUES,
   ...PACKAGE_ISSUES,
   ...PLATFORM_ISSUES,
+  ...EXTENDED_ISSUES,
 ];
 
 /** Titles must be unique so re-running the creator never opens a duplicate. */
