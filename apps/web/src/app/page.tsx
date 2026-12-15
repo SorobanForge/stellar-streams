@@ -2,8 +2,8 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { Droplets, Split, Clock, ShieldCheck, ArrowRight, Github } from 'lucide-react';
-import { Footer } from '@stellar-starter-kit/ui';
+import { Droplets, Split, Clock, ShieldCheck, ArrowRight } from 'lucide-react';
+import { Footer, GithubIcon } from '@stellar-starter-kit/ui';
 import { AppHeader } from '../components/AppHeader';
 import { REPO_URL } from '../lib/constants';
 
@@ -65,7 +65,7 @@ export default function Home() {
               rel="noreferrer"
               className="border-border bg-card text-foreground hover:bg-secondary inline-flex items-center gap-2 rounded-xl border px-6 py-3 text-sm font-semibold transition"
             >
-              <Github className="h-4 w-4" /> View source
+              <GithubIcon className="h-4 w-4" /> View source
             </a>
           </div>
         </section>
