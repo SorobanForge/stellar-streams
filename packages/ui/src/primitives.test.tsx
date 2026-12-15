@@ -8,9 +8,16 @@ import {
   Card,
   Modal,
   Input,
+  NumberInput,
   ProgressBar,
+  Select,
   Skeleton,
+  Spinner,
   StatusBadge,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   type AlertTone,
 } from './primitives';
 import { cn } from './utils';
@@ -50,6 +57,192 @@ describe('Input', () => {
     expect(screen.getByText('Must be a valid address.').textContent).toBe(
       'Must be a valid address.',
     );
+  });
+});
+
+describe('NumberInput', () => {
+  it('sets inputMode decimal and a text input type', () => {
+    render(<NumberInput label="Amount" />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+    expect(input.getAttribute('inputmode')).toBe('decimal');
+    expect(input.getAttribute('type')).toBe('text');
+  });
+
+  it('keeps large raw strings unchanged instead of converting to a float', () => {
+    const onValueChange = vi.fn();
+    render(<NumberInput label="Amount" onValueChange={onValueChange} />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+
+    fireEvent.change(input, { target: { value: '123456789012345678901234567890' } });
+
+    expect(onValueChange).toHaveBeenCalledWith('123456789012345678901234567890');
+    expect((input as HTMLInputElement).value).toBe('123456789012345678901234567890');
+  });
+
+  it('accepts a value with exactly 7 decimal places', () => {
+    const onValueChange = vi.fn();
+    render(<NumberInput label="Amount" decimals={7} onValueChange={onValueChange} />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+
+    fireEvent.change(input, { target: { value: '1.1234567' } });
+
+    expect(onValueChange).toHaveBeenCalledWith('1.1234567');
+  });
+
+  it('truncates an over-precise value to the token decimals', () => {
+    const onValueChange = vi.fn();
+    render(<NumberInput label="Amount" decimals={7} onValueChange={onValueChange} />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+
+    fireEvent.change(input, { target: { value: '1.123456789' } });
+
+    expect(onValueChange).toHaveBeenCalledWith('1.1234567');
+    expect((input as HTMLInputElement).value).toBe('1.1234567');
+  });
+
+  it('sanitises pasted text and rejects a second decimal separator', () => {
+    const onValueChange = vi.fn();
+    render(<NumberInput label="Amount" decimals={2} onValueChange={onValueChange} />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+
+    fireEvent.change(input, { target: { value: '  0012.3.4x ' } });
+
+    expect(onValueChange).toHaveBeenCalledWith('12.34');
+    expect((input as HTMLInputElement).value).toBe('12.34');
+  });
+
+  it('normalises leading zeros', () => {
+    render(<NumberInput label="Amount" defaultValue="000" />);
+    const input = screen.getByRole('textbox', { name: 'Amount' });
+
+    expect((input as HTMLInputElement).value).toBe('0');
+
+    fireEvent.change(input, { target: { value: '007' } });
+    expect((input as HTMLInputElement).value).toBe('7');
+  });
+});
+
+describe('Spinner', () => {
+  it('is decorative and hidden from assistive technology by default', () => {
+    render(<Spinner />);
+    const spinner = document.querySelector('span');
+    expect(spinner?.getAttribute('aria-hidden')).toBe('true');
+    expect(spinner?.getAttribute('role')).toBeNull();
+  });
+
+  it('exposes a status role with the supplied label', () => {
+    render(<Spinner label="Signing transaction" />);
+    const spinner = screen.getByRole('status', { name: 'Signing transaction' });
+    expect(spinner.getAttribute('aria-hidden')).toBeNull();
+  });
+
+  it('supports the size scale and inherits the current colour', () => {
+    const { container } = render(
+      <div>
+        <Spinner size="sm" />
+        <Spinner size="md" />
+        <Spinner size="lg" />
+      </div>,
+    );
+    const [sm, md, lg] = Array.from(container.querySelectorAll('span'));
+
+    expect(sm.classList.contains('h-3')).toBe(true);
+    expect(md.classList.contains('h-5')).toBe(true);
+    expect(lg.classList.contains('h-8')).toBe(true);
+    expect(sm.classList.contains('border-current')).toBe(true);
+  });
+
+  it('stops spinning when the user prefers reduced motion', () => {
+    render(<Spinner />);
+    expect(document.querySelector('span')?.classList.contains('motion-reduce:animate-none')).toBe(
+      true,
+    );
+  });
+});
+
+describe('Select', () => {
+  const networkOptions = [
+    { value: 'local', label: 'Local' },
+    { value: 'testnet', label: 'Testnet' },
+    { value: 'mainnet', label: 'Mainnet' },
+  ];
+
+  it('renders an accessible label, selected value, and disabled state', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <Select label="Network" options={networkOptions} value="testnet" onChange={onChange} />,
+    );
+
+    const trigger = screen.getByRole('combobox', { name: 'Network' });
+    expect(trigger.textContent).toContain('Testnet');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.className).toContain('focus:ring-2');
+    expect(trigger.className).toContain('focus:border-purple-500');
+
+    rerender(
+      <Select
+        label="Network"
+        options={networkOptions}
+        value="testnet"
+        onChange={onChange}
+        disabled
+      />,
+    );
+
+    expect((trigger as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(trigger);
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('supports keyboard navigation with arrow keys, Enter, and Escape in jsdom', () => {
+    const onChange = vi.fn();
+    render(
+      <Select
+        label="Network"
+        options={[
+          { value: 'local', label: 'Local' },
+          { value: 'testnet', label: 'Testnet', disabled: true },
+          { value: 'mainnet', label: 'Mainnet' },
+        ]}
+        value="local"
+        onChange={onChange}
+      />,
+    );
+
+    const trigger = screen.getByRole('combobox', { name: 'Network' });
+    trigger.focus();
+
+    // ArrowDown opens the listbox on the selected option, then another ArrowDown skips disabled 'testnet'.
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    expect(screen.getByRole('listbox')).toBeDefined();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    expect(trigger.getAttribute('aria-activedescendant')).toBe('network-option-2');
+
+    // Escape closes without firing onChange and keeps focus on trigger.
+    fireEvent.keyDown(trigger, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+
+    // Re-open with ArrowUp, wrap to 'mainnet' (skipping disabled 'testnet'), and confirm.
+    fireEvent.keyDown(trigger, { key: 'ArrowUp' });
+    fireEvent.keyDown(trigger, { key: 'ArrowUp' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledWith('mainnet');
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('renders error styling matching Input', () => {
+    render(
+      <Select label="Token" options={[{ value: 'xlm', label: 'XLM' }]} error="Select a token." />,
+    );
+
+    const trigger = screen.getByRole('combobox', { name: 'Token' });
+    expect(trigger.getAttribute('aria-invalid')).toBe('true');
+    expect(trigger.className).toContain('border-rose-500/50');
+    expect(screen.getByRole('alert').textContent).toBe('Select a token.');
   });
 });
 
@@ -132,7 +325,7 @@ describe('StatusBadge', () => {
     render(<StatusBadge status={status} />);
     const badge = screen.getByText('Unknown');
     expect(badge.getAttribute('data-status')).toBe('unknown');
-    expect(badge.className).toContain('text-slate-300');
+    expect(badge.className).toContain('text-muted-foreground');
   });
 
   it('accepts a custom className', () => {
@@ -223,5 +416,74 @@ describe('Alert', () => {
   it('omits the dismiss button when no handler is supplied', () => {
     render(<Alert tone="info">Nothing to dismiss.</Alert>);
     expect(screen.queryByRole('button')).toBeNull();
+  });
+});
+
+describe('Tabs', () => {
+  it('moves focus and selection with arrow keys, wrapping around enabled tabs', () => {
+    render(
+      <Tabs defaultValue="active">
+        <TabsList aria-label="Stream status">
+          <TabsTrigger value="active">Active</TabsTrigger>
+          <TabsTrigger value="paused" disabled>
+            Paused
+          </TabsTrigger>
+          <TabsTrigger value="completed">Completed</TabsTrigger>
+        </TabsList>
+        <TabsContent value="active">Active streams</TabsContent>
+        <TabsContent value="paused">Paused streams</TabsContent>
+        <TabsContent value="completed">Completed streams</TabsContent>
+      </Tabs>,
+    );
+
+    const activeTab = screen.getByRole('tab', { name: 'Active' });
+    const completedTab = screen.getByRole('tab', { name: 'Completed' });
+    expect(activeTab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tabpanel').textContent).toBe('Active streams');
+
+    fireEvent.keyDown(activeTab, { key: 'ArrowRight' });
+
+    expect(document.activeElement).toBe(completedTab);
+    expect(completedTab.getAttribute('aria-selected')).toBe('true');
+    expect(activeTab.getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByRole('tabpanel').textContent).toBe('Completed streams');
+
+    fireEvent.keyDown(completedTab, { key: 'ArrowRight' });
+
+    expect(document.activeElement).toBe(activeTab);
+    expect(activeTab.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('supports controlled selection and reports requested values', () => {
+    const onValueChange = vi.fn();
+    const { rerender } = render(
+      <Tabs value="active" onValueChange={onValueChange}>
+        <TabsList aria-label="Stream status">
+          <TabsTrigger value="active">Active</TabsTrigger>
+          <TabsTrigger value="completed">Completed</TabsTrigger>
+        </TabsList>
+        <TabsContent value="active">Active streams</TabsContent>
+        <TabsContent value="completed">Completed streams</TabsContent>
+      </Tabs>,
+    );
+
+    const completedTab = screen.getByRole('tab', { name: 'Completed' });
+    fireEvent.focus(completedTab);
+    fireEvent.click(completedTab);
+    expect(onValueChange).toHaveBeenCalledWith('completed');
+    expect(onValueChange).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('tabpanel').textContent).toBe('Active streams');
+
+    rerender(
+      <Tabs value="completed" onValueChange={onValueChange}>
+        <TabsList aria-label="Stream status">
+          <TabsTrigger value="active">Active</TabsTrigger>
+          <TabsTrigger value="completed">Completed</TabsTrigger>
+        </TabsList>
+        <TabsContent value="active">Active streams</TabsContent>
+        <TabsContent value="completed">Completed streams</TabsContent>
+      </Tabs>,
+    );
+    expect(screen.getByRole('tabpanel').textContent).toBe('Completed streams');
   });
 });

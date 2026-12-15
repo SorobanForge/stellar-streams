@@ -7,22 +7,43 @@ export {
   Dialog,
   Input,
   Modal,
+  NumberInput,
   ProgressBar,
+  Select,
   Skeleton,
+  Spinner,
   StatusBadge,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  sanitizeNumberInput,
 } from './primitives';
 export type {
   AlertProps,
   AlertTone,
   ButtonProps,
   CardProps,
+  FieldSize,
+  FieldVariant,
   InputProps,
   ModalProps,
+  NumberInputProps,
   ProgressBarProps,
+  SelectOption,
+  SelectProps,
+  SelectSize,
+  SelectVariant,
   SkeletonProps,
   SkeletonRounded,
+  SpinnerProps,
+  SpinnerSize,
   StatusBadgeProps,
   StatusBadgeStatus,
+  TabsContentProps,
+  TabsListProps,
+  TabsProps,
+  TabsTriggerProps,
 } from './primitives';
 export { ToastProvider, useToast } from './toast';
 export type {
@@ -34,9 +55,13 @@ export type {
 } from './toast';
 export { DataTable } from './DataTable';
 export type { DataTableColumn, DataTableProps, DataTableSort, SortDirection } from './DataTable';
+export { Popover, Tooltip } from './overlays';
+export type { OverlayAlign, OverlaySide, PopoverProps, TooltipProps } from './overlays';
 export { Header } from './components/Header';
 export { Footer } from './components/Footer';
 export { Logo } from './components/Logo';
+export { GithubIcon } from './components/GithubIcon';
+export type { GithubIconProps } from './components/GithubIcon';
 export type { LogoProps } from './components/Logo';
 
 export const UI_LIBRARY_VERSION = '0.1.0';

@@ -6,7 +6,7 @@ export const NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015';
 
 /** Encodes a `C...` contract id by repeating `byte` 32 times. */
 export function contractId(byte = 1): string {
-  return StrKey.encodeContract(Buffer.alloc(32, byte));
+  return StrKey.encodeContract(new Uint8Array(32).fill(byte));
 }
 
 /** A stable contract id to use as the stream (or token) contract in tests. */

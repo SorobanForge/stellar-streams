@@ -3,6 +3,7 @@ import {
   Address,
   Contract,
   Keypair,
+  SorobanDataBuilder,
   StrKey,
   nativeToScVal,
   xdr,
@@ -17,7 +18,7 @@ import {
 } from './index.js';
 
 export const NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015';
-export const CONTRACT_ID = StrKey.encodeContract(Buffer.alloc(32, 1));
+export const CONTRACT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
 export const PUBLIC_KEY = Keypair.random().publicKey();
 /** The tip reported by the stubbed `getLatestLedger`. */
 export const LATEST_LEDGER = 5_000;
@@ -51,7 +52,10 @@ export class FakeTransport implements StreamsTransport {
     id: 'ledger-hash',
     sequence: LATEST_LEDGER,
     protocolVersion: '22',
-  }));
+    closeTime: '0',
+    headerXdr: undefined,
+    metadataXdr: undefined,
+  }) as unknown as SorobanRpc.Api.GetLatestLedgerResponse);
 
   readonly getEvents = vi.fn<StreamsTransport['getEvents']>(async () => {
     throw new Error('getEvents was not scripted for this test');
@@ -99,11 +103,14 @@ export function mockRpc() {
     .mockImplementation(async (tx) => tx as Awaited<ReturnType<typeof proto.prepareTransaction>>);
   const sendTransaction = vi.spyOn(proto, 'sendTransaction');
   const getTransaction = vi.spyOn(proto, 'getTransaction');
-  const getLatestLedger = vi
-    .spyOn(proto, 'getLatestLedger')
-    .mockImplementation(async () =>
-      Promise.resolve({ id: 'ledger-hash', sequence: LATEST_LEDGER, protocolVersion: '22' }),
-    );
+  const getLatestLedger = vi.spyOn(proto, 'getLatestLedger').mockResolvedValue({
+    id: 'ledger-hash',
+    sequence: LATEST_LEDGER,
+    protocolVersion: '22',
+    closeTime: '0',
+    headerXdr: undefined,
+    metadataXdr: undefined,
+  } as unknown as SorobanRpc.Api.GetLatestLedgerResponse);
   const getEvents = vi.spyOn(proto, 'getEvents');
 
   const all = [
@@ -156,7 +163,7 @@ export function simulationSuccess(retval: xdr.ScVal, overrides: Record<string, u
     latestLedger: 1,
     events: [],
     _parsed: true,
-    transactionData: undefined,
+    transactionData: new SorobanDataBuilder(),
     minResourceFee: '0',
     result: { auth: [], retval },
     ...overrides,
@@ -269,9 +276,9 @@ function trappedOperations(): xdr.OperationResult[] {
 /** A `txFailed` result whose operation was a trapped contract invocation. */
 export function trappedResult(): xdr.TransactionResult {
   return new xdr.TransactionResult({
-    feeCharged: xdr.Int64.fromString('100'),
+    feeCharged: 100n,
     result: xdr.TransactionResultResult.txFailed(trappedOperations()),
-    ext: new xdr.TransactionResultExt(0),
+    ext: xdr.TransactionResultExt.v0(),
   });
 }
 
@@ -281,18 +288,18 @@ export function trappedResult(): xdr.TransactionResult {
  */
 export function feeBumpFailure(inner: xdr.InnerTransactionResultResult): xdr.TransactionResult {
   return new xdr.TransactionResult({
-    feeCharged: xdr.Int64.fromString('100'),
+    feeCharged: 100n,
     result: xdr.TransactionResultResult.txFeeBumpInnerFailed(
       new xdr.InnerTransactionResultPair({
-        transactionHash: Buffer.alloc(32, 3),
+        transactionHash: new Uint8Array(32).fill(3),
         result: new xdr.InnerTransactionResult({
-          feeCharged: xdr.Int64.fromString('100'),
+          feeCharged: 100n,
           result: inner,
-          ext: new xdr.InnerTransactionResultExt(0),
+          ext: xdr.InnerTransactionResultExt.v0(),
         }),
       }),
     ),
-    ext: new xdr.TransactionResultExt(0),
+    ext: xdr.TransactionResultExt.v0(),
   });
 }
 
@@ -306,11 +313,10 @@ export function contractErrorEvent(code: number, message: string): xdr.Diagnosti
   return new xdr.DiagnosticEvent({
     inSuccessfulContractCall: false,
     event: new xdr.ContractEvent({
-      ext: new xdr.ExtensionPoint(0),
+      ext: xdr.ExtensionPoint.v0(),
       contractId: null,
-      type: xdr.ContractEventType.diagnostic(),
-      body: new xdr.ContractEventBody(
-        0,
+      type: xdr.ContractEventType.diagnostic,
+      body: xdr.ContractEventBody.v0(
         new xdr.ContractEventV0({
           topics: [xdr.ScVal.scvSymbol('error'), xdr.ScVal.scvError(xdr.ScError.sceContract(code))],
           data: xdr.ScVal.scvString(message),
@@ -323,10 +329,14 @@ export function contractErrorEvent(code: number, message: string): xdr.Diagnosti
 /** The contract and method a simulated transaction invokes. */
 export function invokedCall(tx: unknown): { contractId: string; method: string } {
   const op = (tx as { operations: Array<{ func?: xdr.HostFunction }> }).operations[0];
-  const call = op!.func!.invokeContract();
+  const func = op!.func!;
+  if (func.type !== 'hostFunctionTypeInvokeContract') {
+    throw new Error(`Expected an invokeContract host function, got ${func.type}`);
+  }
+  const call = func.invokeContract;
   return {
-    contractId: Address.fromScAddress(call.contractAddress()).toString(),
-    method: call.functionName().toString(),
+    contractId: Address.fromScAddress(call.contractAddress).toString(),
+    method: call.functionName.toString(),
   };
 }
 
@@ -343,7 +353,11 @@ export function simulateByMethod(results: Record<string, xdr.ScVal>) {
 /** The arguments of the contract call a simulated transaction invokes. */
 export function invokedArgs(tx: unknown): xdr.ScVal[] {
   const op = (tx as { operations: Array<{ func?: xdr.HostFunction }> }).operations[0];
-  return op!.func!.invokeContract().args();
+  const func = op!.func!;
+  if (func.type !== 'hostFunctionTypeInvokeContract') {
+    throw new Error(`Expected an invokeContract host function, got ${func.type}`);
+  }
+  return func.invokeContract.args;
 }
 
 /**

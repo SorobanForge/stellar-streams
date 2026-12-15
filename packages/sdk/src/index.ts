@@ -34,9 +34,10 @@ import {
 import { parseTokenAmount } from '@stellar-starter-kit/utils';
 
 /**
- * A memo attached to a write transaction. Text memos are for exchange-style
- * deposit tags; id memos carry a 64-bit unsigned integer. Both are passed to
- * the transaction unchanged and default to no memo when omitted.
+ * A memo for a write transaction. Text memos are for exchange-style deposit
+ * tags; id memos carry a 64-bit unsigned integer. The protocol forbids memos
+ * on Soroban transactions, so a write with a memo is rejected before any
+ * network call (malformed memos keep their validation message).
  */
 export type TransactionMemo =
   { type: 'text'; value: string } | { type: 'id'; value: string | number | bigint };
@@ -60,7 +61,7 @@ export interface WriteOptions {
    * exceed it throws before the wallet prompt opens.
    */
   maxFee?: string;
-  /** Memo to attach to the transaction. Omit to leave the transaction memo-less. */
+  /** Memo option. Rejected with an error because Soroban transactions cannot carry a memo. */
   memo?: TransactionMemo;
   /**
    * Simulate and assemble the transaction without signing or submitting it.
@@ -1139,6 +1140,32 @@ export interface ReleaseMilestoneParams {
   caller: string;
 }
 
+/** Arguments for {@link EscrowClient.createMilestoneEscrow}. */
+export interface CreateMilestoneEscrowParams extends CreateEscrowParams {
+  /** Milestone amounts in the token's smallest unit, in release order. */
+  milestoneAmounts: readonly bigint[];
+}
+
+/** The result of a confirmed {@link EscrowClient.createMilestoneEscrow} call. */
+export interface CreateMilestoneEscrowResult extends WriteResult {
+  /** Id the contract assigned to the new escrow. */
+  id: bigint;
+}
+
+/** Arguments for {@link EscrowClient.setMilestones}. */
+export interface SetMilestonesParams {
+  /** Escrow id as `bigint`, `number`, or decimal string. */
+  id: bigint | number | string;
+  /** Payer authorizing the schedule; the contract rejects any other caller. */
+  caller: string;
+  /**
+   * Milestone amounts in the token's smallest unit, in release order. The
+   * contract requires at least two positive entries that sum to the escrow
+   * amount.
+   */
+  amounts: readonly bigint[];
+}
+
 /**
  * Shared machinery for the SDK's contract clients: caches the source account,
  * simulates read calls, and runs the pre-flight/sign/submit/poll pipeline for
@@ -1374,7 +1401,12 @@ abstract class SorobanClient {
     // prompt is opened. The stricter of the client and per-call maxFee wins.
     const maxFee = maxFeeLimit(this.options.maxFee, opts.maxFee);
     assertWithinMaxFee(fee, maxFee);
-    const memo = opts.memo === undefined ? undefined : toMemo(opts.memo);
+    if (opts.memo !== undefined) {
+      // Validate first so malformed memos keep their specific error message.
+      toMemo(opts.memo);
+      // SDK 17 rejects memos on Soroban transactions, so fail before any network call.
+      throw new Error('Soroban transactions cannot have a memo; remove the memo option.');
+    }
 
     // A cached sequence can go stale if the account transacted elsewhere; in
     // that case re-fetch it once and rebuild instead of failing the call.
@@ -1388,7 +1420,6 @@ abstract class SorobanClient {
       })
         .addOperation(this.contract.call(method, ...args))
         .setTimeout(30);
-      if (memo) builder.addMemo(memo);
       const tx = builder.build();
 
       // Simulate before preparing so a call that cannot succeed fails with the
@@ -1450,13 +1481,13 @@ abstract class SorobanClient {
     simulated: SorobanRpc.Api.SimulateTransactionSuccessResponse,
   ): SimulationResult {
     const assembled = SorobanRpc.assembleTransaction(tx, simulated).build();
-    const resources = simulated.transactionData?.build().resources();
+    const resources = simulated.transactionData?.build().resources;
     return {
       transaction: assembled,
       minResourceFee: simulated.minResourceFee ?? '0',
-      cpuInsns: resources ? resources.instructions().toString() : '0',
+      cpuInsns: resources ? resources.instructions.toString() : '0',
       // Soroban charges for both reading ledger entries and writing them back.
-      memBytes: resources ? (resources.diskReadBytes() + resources.writeBytes()).toString() : '0',
+      memBytes: resources ? (resources.diskReadBytes + resources.writeBytes).toString() : '0',
       auth: simulated.result?.auth ?? [],
     };
   }
@@ -1530,7 +1561,7 @@ abstract class SorobanClient {
       throwIfAborted(signal);
       const submitted = await this.transport.sendTransaction(tx);
       if (submitted.status === 'ERROR') {
-        if (innermostResult(submitted.errorResult?.result())?.switch().name === 'txBadSeq') {
+        if (innermostResult(submitted.errorResult?.result)?.type === 'txBadSeq') {
           throw new StaleSequenceError(
             `Transaction ${submitted.hash} used a stale sequence number.`,
           );
@@ -2289,6 +2320,43 @@ export class StreamsClient extends SorobanClient {
   }
 
   /**
+   * Add `amount` to a stream's deposit without changing its payment rate. Only
+   * the sender can authorize it, and only while the stream is still streaming:
+   * cancelled or already-finished streams are rejected. The schedule's end time
+   * is extended in proportion to the deposit, so already-vested tokens stay
+   * vested.
+   *
+   * @param id - Stream id as `bigint`, `number`, or decimal string.
+   * @param amount - Amount to add, in the token's smallest unit, as a positive
+   *   decimal integer (`bigint`, number, or string).
+   * @param opts - per-call write options; `opts.signal` aborts the prompt, submission and poll.
+   * @returns `{ hash }` of the confirmed transaction. Read the stream again to
+   *   see the new `totalAmount` and `endTime`.
+   * @throws Error when `amount` is not a positive integer, or no
+   *   `publicKey` / `signTransaction` was configured.
+   * @throws StreamsError when the contract rejects the call — `STREAM_NOT_FOUND`,
+   *   `INVALID_AMOUNT`, `ALREADY_CANCELLED`, `STREAM_COMPLETED` or
+   *   `AMOUNT_OVERFLOW`.
+   * @example
+   * ```typescript
+   * const { hash } = await client.topUp(stream.id, '50000000');
+   * const toppedUp = await client.getStream(stream.id);
+   * ```
+   */
+  async topUp<O extends WriteOptions = WriteOptions>(
+    id: bigint | number | string,
+    amount: bigint | number | string,
+    opts: O = {} as O,
+  ): Promise<WriteResultFor<O>> {
+    const parsed = parseAmount(amount.toString());
+    return this.invoke(
+      'top_up',
+      [nativeToScVal(BigInt(id), { type: 'u64' }), nativeToScVal(parsed, { type: 'i128' })],
+      opts,
+    );
+  }
+
+  /**
    * Pause a stream so nothing further vests until it is resumed. Only the
    * sender can authorize it; pausing an already-paused stream is a no-op.
    *
@@ -2368,41 +2436,6 @@ export class StreamsClient extends SorobanClient {
         addressToScVal(publicKey),
         addressToScVal(newRecipient),
       ],
-      opts,
-    );
-  }
-
-  /**
-   * Add funds to an existing stream, extending its schedule so the payment
-   * rate stays the same. Only the stream's sender may top it up, and the stream
-   * must still be streaming — cancelled and completed streams are rejected.
-   *
-   * `amount` is in the token's smallest unit, as a positive decimal integer
-   * string (or a `bigint`). It is validated before a transaction is built or a
-   * wallet prompt is opened, and encoded as the contract's `i128` argument.
-   *
-   * @param id - Stream id as `bigint`, `number`, or decimal string.
-   * @param amount - Positive amount to add, in the token's smallest unit.
-   * @param opts - per-call write options; `opts.signal` aborts the prompt, submission and poll.
-   * @returns The hash of the confirmed transaction.
-   * @throws Error when `amount` is not a positive decimal integer that fits in
-   *   an `i128`, or no `publicKey` / `signTransaction` was configured.
-   * @throws StreamsError when the contract rejects the call — `STREAM_NOT_FOUND`,
-   *   `UNAUTHORIZED`, `STREAM_COMPLETED` or `AMOUNT_OVERFLOW`.
-   * @example
-   * ```typescript
-   * const { hash } = await client.topUp(stream.id, '1000000000'); // 100 XLM
-   * ```
-   */
-  async topUp<O extends WriteOptions = WriteOptions>(
-    id: bigint | number | string,
-    amount: string | bigint,
-    opts: O = {} as O,
-  ): Promise<WriteResultFor<O>> {
-    const value = parseAmount(amount.toString());
-    return this.invoke(
-      'top_up',
-      [nativeToScVal(BigInt(id), { type: 'u64' }), nativeToScVal(value, { type: 'i128' })],
       opts,
     );
   }
@@ -2498,6 +2531,18 @@ export class EscrowClient extends SorobanClient {
   }
 
   /**
+   * The amount still held for the payee: the sum of every unreleased
+   * milestone, or the full amount for an escrow without a schedule.
+   */
+  async getRemainingAmount(id: bigint | number | string): Promise<bigint> {
+    const raw = await this.simulate('remaining_amount', nativeToScVal(BigInt(id), { type: 'u64' }));
+    if (typeof raw !== 'bigint') {
+      throw new ContractResponseError('escrow', 'remaining_amount', 'a bigint');
+    }
+    return raw;
+  }
+
+  /**
    * Fetch an escrow's milestone schedule and which milestones have been paid.
    *
    * Returns `null` when the escrow has no schedule (a plain, single-release
@@ -2540,7 +2585,7 @@ export class EscrowClient extends SorobanClient {
 
   /**
    * Create an escrow in the `created` (unfunded) state. `payer` must sign for
-   * it; `id` is chosen by the caller and must not exist yet.
+   * it; the contract assigns and returns the new id.
    */
   async createEscrow<O extends WriteOptions = WriteOptions>(
     params: CreateEscrowParams,
@@ -2550,13 +2595,84 @@ export class EscrowClient extends SorobanClient {
     return this.invoke(
       'create_escrow',
       [
-        nativeToScVal(BigInt(params.id), { type: 'u64' }),
         addressToScVal(params.payer),
         addressToScVal(params.payee),
         addressToScVal(params.arbiter),
         addressToScVal(params.token),
         nativeToScVal(BigInt(params.amount), { type: 'i128' }),
         nativeToScVal(BigInt(params.deadline), { type: 'u64' }),
+      ],
+      opts,
+    );
+  }
+
+  /**
+   * Create an escrow and attach its milestone schedule in one flow.
+   *
+   * The contract assigns the escrow id and only returns it once the create
+   * transaction confirms, so the schedule has to be a second transaction. The
+   * payer signs both. When the second transaction fails, the escrow already
+   * exists without a schedule and the same payer can call
+   * {@link EscrowClient.setMilestones} to attach it later; the escrow has not
+   * been funded at this point, so no funds are at risk.
+   *
+   * `hash` is the hash of the `set_milestones` transaction — the one that makes
+   * the escrow usable as a milestone escrow.
+   */
+  async createMilestoneEscrow<O extends WriteOptions = WriteOptions>(
+    params: CreateMilestoneEscrowParams,
+    opts: O = {} as O,
+  ): Promise<CreateMilestoneEscrowResult | SimulationResult> {
+    if (params.milestoneAmounts.length < 2) {
+      throw new Error('Invalid milestone schedule: at least two amounts are required.');
+    }
+    const amounts = params.milestoneAmounts.map((amount) => BigInt(amount));
+    if (amounts.some((amount) => amount <= 0n)) {
+      throw new Error('Invalid milestone schedule: every amount must be positive.');
+    }
+    const total = amounts.reduce((sum, amount) => sum + amount, 0n);
+    if (total !== BigInt(params.amount)) {
+      throw new Error('Invalid milestone schedule: the amounts must sum to the escrow amount.');
+    }
+
+    const created = (await this.createEscrow(params, opts)) as unknown as {
+      hash: string;
+      returnValue?: xdr.ScVal;
+    };
+    // A simulation has no assigned id yet, so the schedule is not submitted.
+    if (opts.simulateOnly) return created as unknown as SimulationResult;
+    if (!created.returnValue) {
+      throw new Error(
+        `Transaction ${created.hash} confirmed without a return value, so the escrow id is unknown.`,
+      );
+    }
+    const id = scValToNative(created.returnValue) as bigint;
+    const scheduled = (await this.setMilestones(
+      { id, caller: params.payer, amounts },
+      opts,
+    )) as unknown as { hash: string };
+    return { id, hash: scheduled.hash };
+  }
+
+  /**
+   * Attach (or replace) the milestone schedule of an unfunded escrow. Only the
+   * payer may call this, and only while the escrow is in the `created` state;
+   * the contract requires at least two positive amounts that sum to the escrow
+   * amount.
+   */
+  async setMilestones<O extends WriteOptions = WriteOptions>(
+    params: SetMilestonesParams,
+    opts: O = {} as O,
+  ): Promise<WriteResultFor<O>> {
+    return this.invoke(
+      'set_milestones',
+      [
+        nativeToScVal(BigInt(params.id), { type: 'u64' }),
+        addressToScVal(params.caller),
+        nativeToScVal(
+          params.amounts.map((amount) => BigInt(amount)),
+          { type: ['i128'] },
+        ),
       ],
       opts,
     );
@@ -2896,9 +3012,8 @@ function innermostResult(
   result: xdr.TransactionResultResult | undefined,
 ): xdr.TransactionResultResult | xdr.InnerTransactionResultResult | undefined {
   if (!result) return undefined;
-  const name = result.switch().name;
-  if (name === 'txFeeBumpInnerFailed' || name === 'txFeeBumpInnerSuccess') {
-    return result.innerResultPair().result().result();
+  if (result.type === 'txFeeBumpInnerFailed' || result.type === 'txFeeBumpInnerSuccess') {
+    return result.innerResultPair.result.result;
   }
   return result;
 }
@@ -2911,14 +3026,14 @@ function innermostResult(
 function describeTransactionResult(result: xdr.TransactionResult | undefined): string {
   if (!result) return 'no result returned';
   try {
-    const inner = innermostResult(result.result()) ?? result.result();
-    const code = inner.switch().name;
-    const opResults = code === 'txFailed' || code === 'txSuccess' ? inner.results() : [];
+    const inner = innermostResult(result.result) ?? result.result;
+    const code = inner.type;
+    const opResults = inner.type === 'txFailed' || inner.type === 'txSuccess' ? inner.results : [];
     const op = opResults[0];
-    if (op && op.switch().name === 'opInner') {
-      const tr = op.tr();
-      const value = tr.value() as { switch?: () => { name: string } } | undefined;
-      const opCode = value?.switch?.().name;
+    if (op && op.type === 'opInner') {
+      const tr = op.tr;
+      const opCode =
+        tr.type === 'invokeHostFunction' ? tr.invokeHostFunctionResult.type : tr.type;
       return opCode ? `${code} (${opCode})` : code;
     }
     return code;
@@ -2933,12 +3048,12 @@ function describeDiagnostics(events: xdr.DiagnosticEvent[] | undefined): string 
   const messages: string[] = [];
   for (const event of events) {
     try {
-      const body = event.event().body().v0();
-      const [first, ...rest] = body.topics();
-      if (!first || first.switch().name !== 'scvSymbol' || first.sym().toString() !== 'error') {
+      const body = event.event.body.v0;
+      const [first, ...rest] = body.topics;
+      if (!first || first.type !== 'scvSymbol' || first.value !== 'error') {
         continue;
       }
-      messages.push([...rest.map(formatScVal), formatScVal(body.data())].join(' '));
+      messages.push([...rest.map(formatScVal), formatScVal(body.data)].join(' '));
     } catch {
       // Skip events we cannot decode rather than masking the original failure.
     }
@@ -2947,12 +3062,11 @@ function describeDiagnostics(events: xdr.DiagnosticEvent[] | undefined): string 
 }
 
 function formatScVal(value: xdr.ScVal): string {
-  if (value.switch().name === 'scvError') {
-    const error = value.error();
-    const kind = error.switch().name.replace(/^sce/, '');
-    return kind === 'Contract'
-      ? `Error(Contract, #${error.contractCode()})`
-      : `Error(${kind}, ${error.code().name.replace(/^scec/, '')})`;
+  if (value.type === 'scvError') {
+    const error = value.error;
+    if (error.type === 'sceContract') return `Error(Contract, #${error.contractCode})`;
+    const kind = error.type.replace(/^sce/, '');
+    return `Error(${kind}, ${error.code.name.replace(/^scec/, '')})`;
   }
   try {
     const native = scValToNative(value);
@@ -2960,7 +3074,7 @@ function formatScVal(value: xdr.ScVal): string {
       ? native
       : JSON.stringify(native, (_key, v) => (typeof v === 'bigint' ? v.toString() : v));
   } catch {
-    return value.switch().name;
+    return value.type;
   }
 }
 
@@ -2976,14 +3090,14 @@ function contractErrorCodeFromEvents(
 ): number | undefined {
   for (const event of events ?? []) {
     try {
-      const [first, second] = event.event().body().v0().topics();
+      const [first, second] = event.event.body.v0.topics;
       if (
-        first?.switch().name === 'scvSymbol' &&
-        first.sym().toString() === 'error' &&
-        second?.switch().name === 'scvError' &&
-        second.error().switch().name === 'sceContract'
+        first?.type === 'scvSymbol' &&
+        first.value === 'error' &&
+        second?.type === 'scvError' &&
+        second.error.type === 'sceContract'
       ) {
-        return second.error().contractCode();
+        return second.error.contractCode;
       }
     } catch {
       // Undecodable events are skipped; the message still carries the raw result.

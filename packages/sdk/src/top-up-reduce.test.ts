@@ -44,8 +44,8 @@ describe('topUp and reduceStream', () => {
     const { id, amount, args } = preparedArgs(rpc, 'top_up');
     expect(id).toBe(7n);
     expect(amount).toBe(1_000_000_000n);
-    expect(args[0]!.switch()).toBe(xdr.ScValType.scvU64());
-    expect(args[1]!.switch()).toBe(xdr.ScValType.scvI128());
+    expect(args[0]!.type).toBe('scvU64');
+    expect(args[1]!.type).toBe('scvI128');
   });
 
   it('invokes reduce_stream with a u64 id and an i128 new total', async () => {
@@ -55,8 +55,8 @@ describe('topUp and reduceStream', () => {
     const { id, amount, args } = preparedArgs(rpc, 'reduce_stream');
     expect(id).toBe(7n);
     expect(amount).toBe(500_000_000n);
-    expect(args[0]!.switch()).toBe(xdr.ScValType.scvU64());
-    expect(args[1]!.switch()).toBe(xdr.ScValType.scvI128());
+    expect(args[0]!.type).toBe('scvU64');
+    expect(args[1]!.type).toBe('scvI128');
   });
 
   it.each([
