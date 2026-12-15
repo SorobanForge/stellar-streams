@@ -168,7 +168,7 @@ jobs:
         # is still uploaded and written to the job summary by the script.
         if: always()
         continue-on-error: true
-        uses: marocchino/sticky-pull-request-comment@v2
+        uses: marocchino/sticky-pull-request-comment@v3
         with:
           header: test-coverage
           path: coverage/coverage-report.md
