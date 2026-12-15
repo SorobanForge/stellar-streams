@@ -48,7 +48,9 @@ it('maps every live discriminant in the Rust escrow error enum', () => {
 /** The contract arguments of the first operation of `tx`. */
 function callArgs(tx: unknown): xdr.ScVal[] {
   const op = (tx as { operations: Array<{ func: xdr.HostFunction }> }).operations[0];
-  return op!.func.invokeContract().args();
+  const func = op!.func;
+  if (func.type !== 'hostFunctionTypeInvokeContract') throw new Error('unexpected host function');
+  return func.invokeContract.args;
 }
 
 describe('EscrowClient reads', () => {

@@ -1,4 +1,4 @@
-import { Account, Address, xdr } from '@stellar/stellar-sdk';
+import { Account, Address, SorobanDataBuilder, xdr } from '@stellar/stellar-sdk';
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 import { vi } from 'vitest';
 
@@ -93,7 +93,7 @@ export function simulationSuccess(retval: xdr.ScVal) {
     latestLedger: 1,
     events: [],
     _parsed: true,
-    transactionData: undefined,
+    transactionData: new SorobanDataBuilder(),
     minResourceFee: '0',
     result: { auth: [], retval },
   } as unknown as SorobanRpc.Api.SimulateTransactionResponse;
@@ -132,7 +132,7 @@ export function txResponse(
 /** A `txFailed` result whose operation was a trapped contract invocation. */
 export function trappedResult(): xdr.TransactionResult {
   return new xdr.TransactionResult({
-    feeCharged: xdr.Int64.fromString('100'),
+    feeCharged: 100n,
     result: xdr.TransactionResultResult.txFailed([
       xdr.OperationResult.opInner(
         xdr.OperationResultTr.invokeHostFunction(
@@ -140,16 +140,16 @@ export function trappedResult(): xdr.TransactionResult {
         ),
       ),
     ]),
-    ext: new xdr.TransactionResultExt(0),
+    ext: xdr.TransactionResultExt.v0(),
   });
 }
 
 /** A `txBadSeq` result, i.e. the submission used a stale sequence number. */
 export function badSequenceResult(): xdr.TransactionResult {
   return new xdr.TransactionResult({
-    feeCharged: xdr.Int64.fromString('0'),
+    feeCharged: 0n,
     result: xdr.TransactionResultResult.txBadSeq(),
-    ext: new xdr.TransactionResultExt(0),
+    ext: xdr.TransactionResultExt.v0(),
   });
 }
 
@@ -158,11 +158,10 @@ export function contractErrorEvent(code: number, message: string): xdr.Diagnosti
   return new xdr.DiagnosticEvent({
     inSuccessfulContractCall: false,
     event: new xdr.ContractEvent({
-      ext: new xdr.ExtensionPoint(0),
+      ext: xdr.ExtensionPoint.v0(),
       contractId: null,
-      type: xdr.ContractEventType.diagnostic(),
-      body: new xdr.ContractEventBody(
-        0,
+      type: xdr.ContractEventType.diagnostic,
+      body: xdr.ContractEventBody.v0(
         new xdr.ContractEventV0({
           topics: [xdr.ScVal.scvSymbol('error'), xdr.ScVal.scvError(xdr.ScError.sceContract(code))],
           data: xdr.ScVal.scvString(message),
@@ -175,10 +174,14 @@ export function contractErrorEvent(code: number, message: string): xdr.Diagnosti
 /** The contract and method a simulated transaction invokes. */
 export function invokedCall(tx: unknown): { contractId: string; method: string } {
   const op = (tx as { operations: Array<{ func?: xdr.HostFunction }> }).operations[0];
-  const call = op!.func!.invokeContract();
+  const func = op!.func!;
+  if (func.type !== 'hostFunctionTypeInvokeContract') {
+    throw new Error(`Expected an invokeContract host function, got ${func.type}`);
+  }
+  const call = func.invokeContract;
   return {
-    contractId: Address.fromScAddress(call.contractAddress()).toString(),
-    method: call.functionName().toString(),
+    contractId: Address.fromScAddress(call.contractAddress).toString(),
+    method: call.functionName.toString(),
   };
 }
 

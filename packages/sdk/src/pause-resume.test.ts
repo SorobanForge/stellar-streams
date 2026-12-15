@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  MemoText,
+  MemoNone,
   SorobanDataBuilder,
   Transaction,
   scValToNative,
@@ -42,7 +42,7 @@ describe.each(['pause', 'resume'] as const)('%s', (method) => {
     expect(invokedCall(simulated)).toEqual({ contractId: CONTRACT_ID, method });
     const args = invokedArgs(simulated);
     expect(args).toHaveLength(1);
-    expect(args[0]!.switch().name).toBe('scvU64');
+    expect(args[0]!.type).toBe('scvU64');
     expect(scValToNative(args[0]!)).toBe(9_007_199_254_740_993n);
 
     // The submitted transaction carries the same call.
@@ -62,18 +62,14 @@ describe.each(['pause', 'resume'] as const)('%s', (method) => {
     expect(ids).toEqual([7n, 8n]);
   });
 
-  it('forwards the fee and memo write options', async () => {
+  it('forwards the fee write option', async () => {
     const rpc = writableTransport();
 
-    await makeClient({ transport: rpc })[method](1, {
-      fee: '2500000',
-      memo: { type: 'text', value: `${method}-1` },
-    });
+    await makeClient({ transport: rpc })[method](1, { fee: '2500000' });
 
     const tx = rpc.simulateTransaction.mock.calls[0]![0] as Transaction;
     expect(tx.fee).toBe('2500000');
-    expect(tx.memo.type).toBe(MemoText);
-    expect(tx.memo.value!.toString()).toBe(`${method}-1`);
+    expect(tx.memo.type).toBe(MemoNone);
   });
 
   it('simulateOnly returns the assembled transaction without signing or submitting', async () => {

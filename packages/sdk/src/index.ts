@@ -34,9 +34,10 @@ import {
 import { parseTokenAmount } from '@stellar-starter-kit/utils';
 
 /**
- * A memo attached to a write transaction. Text memos are for exchange-style
- * deposit tags; id memos carry a 64-bit unsigned integer. Both are passed to
- * the transaction unchanged and default to no memo when omitted.
+ * A memo for a write transaction. Text memos are for exchange-style deposit
+ * tags; id memos carry a 64-bit unsigned integer. The protocol forbids memos
+ * on Soroban transactions, so a write with a memo is rejected before any
+ * network call (malformed memos keep their validation message).
  */
 export type TransactionMemo =
   { type: 'text'; value: string } | { type: 'id'; value: string | number | bigint };
@@ -60,7 +61,7 @@ export interface WriteOptions {
    * exceed it throws before the wallet prompt opens.
    */
   maxFee?: string;
-  /** Memo to attach to the transaction. Omit to leave the transaction memo-less. */
+  /** Memo option. Rejected with an error because Soroban transactions cannot carry a memo. */
   memo?: TransactionMemo;
   /**
    * Simulate and assemble the transaction without signing or submitting it.
@@ -1273,7 +1274,12 @@ abstract class SorobanClient {
     // prompt is opened. The stricter of the client and per-call maxFee wins.
     const maxFee = maxFeeLimit(this.options.maxFee, opts.maxFee);
     assertWithinMaxFee(fee, maxFee);
-    const memo = opts.memo === undefined ? undefined : toMemo(opts.memo);
+    if (opts.memo !== undefined) {
+      // Validate first so malformed memos keep their specific error message.
+      toMemo(opts.memo);
+      // SDK 17 rejects memos on Soroban transactions, so fail before any network call.
+      throw new Error('Soroban transactions cannot have a memo; remove the memo option.');
+    }
 
     // A cached sequence can go stale if the account transacted elsewhere; in
     // that case re-fetch it once and rebuild instead of failing the call.
@@ -1287,7 +1293,6 @@ abstract class SorobanClient {
       })
         .addOperation(this.contract.call(method, ...args))
         .setTimeout(30);
-      if (memo) builder.addMemo(memo);
       const tx = builder.build();
 
       // Simulate before preparing so a call that cannot succeed fails with the
@@ -1349,13 +1354,13 @@ abstract class SorobanClient {
     simulated: SorobanRpc.Api.SimulateTransactionSuccessResponse,
   ): SimulationResult {
     const assembled = SorobanRpc.assembleTransaction(tx, simulated).build();
-    const resources = simulated.transactionData?.build().resources();
+    const resources = simulated.transactionData?.build().resources;
     return {
       transaction: assembled,
       minResourceFee: simulated.minResourceFee ?? '0',
-      cpuInsns: resources ? resources.instructions().toString() : '0',
+      cpuInsns: resources ? resources.instructions.toString() : '0',
       // Soroban charges for both reading ledger entries and writing them back.
-      memBytes: resources ? (resources.diskReadBytes() + resources.writeBytes()).toString() : '0',
+      memBytes: resources ? (resources.diskReadBytes + resources.writeBytes).toString() : '0',
       auth: simulated.result?.auth ?? [],
     };
   }
@@ -1429,7 +1434,7 @@ abstract class SorobanClient {
       throwIfAborted(signal);
       const submitted = await this.transport.sendTransaction(tx);
       if (submitted.status === 'ERROR') {
-        if (innermostResult(submitted.errorResult?.result())?.switch().name === 'txBadSeq') {
+        if (innermostResult(submitted.errorResult?.result)?.type === 'txBadSeq') {
           throw new StaleSequenceError(
             `Transaction ${submitted.hash} used a stale sequence number.`,
           );
@@ -2880,9 +2885,8 @@ function innermostResult(
   result: xdr.TransactionResultResult | undefined,
 ): xdr.TransactionResultResult | xdr.InnerTransactionResultResult | undefined {
   if (!result) return undefined;
-  const name = result.switch().name;
-  if (name === 'txFeeBumpInnerFailed' || name === 'txFeeBumpInnerSuccess') {
-    return result.innerResultPair().result().result();
+  if (result.type === 'txFeeBumpInnerFailed' || result.type === 'txFeeBumpInnerSuccess') {
+    return result.innerResultPair.result.result;
   }
   return result;
 }
@@ -2895,14 +2899,14 @@ function innermostResult(
 function describeTransactionResult(result: xdr.TransactionResult | undefined): string {
   if (!result) return 'no result returned';
   try {
-    const inner = innermostResult(result.result()) ?? result.result();
-    const code = inner.switch().name;
-    const opResults = code === 'txFailed' || code === 'txSuccess' ? inner.results() : [];
+    const inner = innermostResult(result.result) ?? result.result;
+    const code = inner.type;
+    const opResults = inner.type === 'txFailed' || inner.type === 'txSuccess' ? inner.results : [];
     const op = opResults[0];
-    if (op && op.switch().name === 'opInner') {
-      const tr = op.tr();
-      const value = tr.value() as { switch?: () => { name: string } } | undefined;
-      const opCode = value?.switch?.().name;
+    if (op && op.type === 'opInner') {
+      const tr = op.tr;
+      const opCode =
+        tr.type === 'invokeHostFunction' ? tr.invokeHostFunctionResult.type : tr.type;
       return opCode ? `${code} (${opCode})` : code;
     }
     return code;
@@ -2917,12 +2921,12 @@ function describeDiagnostics(events: xdr.DiagnosticEvent[] | undefined): string 
   const messages: string[] = [];
   for (const event of events) {
     try {
-      const body = event.event().body().v0();
-      const [first, ...rest] = body.topics();
-      if (!first || first.switch().name !== 'scvSymbol' || first.sym().toString() !== 'error') {
+      const body = event.event.body.v0;
+      const [first, ...rest] = body.topics;
+      if (!first || first.type !== 'scvSymbol' || first.value !== 'error') {
         continue;
       }
-      messages.push([...rest.map(formatScVal), formatScVal(body.data())].join(' '));
+      messages.push([...rest.map(formatScVal), formatScVal(body.data)].join(' '));
     } catch {
       // Skip events we cannot decode rather than masking the original failure.
     }
@@ -2931,12 +2935,11 @@ function describeDiagnostics(events: xdr.DiagnosticEvent[] | undefined): string 
 }
 
 function formatScVal(value: xdr.ScVal): string {
-  if (value.switch().name === 'scvError') {
-    const error = value.error();
-    const kind = error.switch().name.replace(/^sce/, '');
-    return kind === 'Contract'
-      ? `Error(Contract, #${error.contractCode()})`
-      : `Error(${kind}, ${error.code().name.replace(/^scec/, '')})`;
+  if (value.type === 'scvError') {
+    const error = value.error;
+    if (error.type === 'sceContract') return `Error(Contract, #${error.contractCode})`;
+    const kind = error.type.replace(/^sce/, '');
+    return `Error(${kind}, ${error.code.name.replace(/^scec/, '')})`;
   }
   try {
     const native = scValToNative(value);
@@ -2944,7 +2947,7 @@ function formatScVal(value: xdr.ScVal): string {
       ? native
       : JSON.stringify(native, (_key, v) => (typeof v === 'bigint' ? v.toString() : v));
   } catch {
-    return value.switch().name;
+    return value.type;
   }
 }
 
@@ -2960,14 +2963,14 @@ function contractErrorCodeFromEvents(
 ): number | undefined {
   for (const event of events ?? []) {
     try {
-      const [first, second] = event.event().body().v0().topics();
+      const [first, second] = event.event.body.v0.topics;
       if (
-        first?.switch().name === 'scvSymbol' &&
-        first.sym().toString() === 'error' &&
-        second?.switch().name === 'scvError' &&
-        second.error().switch().name === 'sceContract'
+        first?.type === 'scvSymbol' &&
+        first.value === 'error' &&
+        second?.type === 'scvError' &&
+        second.error.type === 'sceContract'
       ) {
-        return second.error().contractCode();
+        return second.error.contractCode;
       }
     } catch {
       // Undecodable events are skipped; the message still carries the raw result.

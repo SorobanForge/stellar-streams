@@ -51,7 +51,7 @@ export type ContractEvent = StreamEvent | SplitEvent | EscrowEvent;
 const sym = (v: xdr.ScVal | string): string | null => {
   if (typeof v === 'string') return v;
   try {
-    return v.switch() === xdr.ScValType.scvSymbol() ? v.sym().toString() : null;
+    return v.type === 'scvSymbol' ? v.value : null;
   } catch {
     return null;
   }
@@ -74,7 +74,7 @@ function dec<E extends ContractEvent>(
   if (p[0] !== ns || !p[1]) return null;
   let r: unknown;
   try {
-    r = v instanceof xdr.ScVal ? scValToNative(v) : v;
+    r = xdr.ScVal.is(v) ? scValToNative(v) : v;
   } catch {
     return null;
   }

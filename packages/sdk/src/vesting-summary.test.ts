@@ -43,7 +43,7 @@ describe('getVestingSummary', () => {
     expect(invokedCall(tx)).toEqual({ contractId: CONTRACT_ID, method: 'vesting_summary' });
     const args = invokedArgs(tx);
     expect(args).toHaveLength(1);
-    expect(args[0]!.switch().name).toBe('scvU64');
+    expect(args[0]!.type).toBe('scvU64');
     expect(scValToNative(args[0]!)).toBe(7n);
   });
 

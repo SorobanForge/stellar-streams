@@ -14,6 +14,7 @@ import {
   CONTRACT_ID,
   PUBLIC_KEY,
   fakeTransport,
+  invokedArgs,
   invokedCall,
   makeClient,
   sendResponse,
@@ -101,9 +102,7 @@ describe('arbitrary token contracts', () => {
 
     const [tx] = rpc.prepareTransaction.mock.calls[0]!;
     expect(invokedCall(tx)).toEqual({ contractId: CONTRACT_ID, method: 'create_stream' });
-    const args = (
-      tx as unknown as { operations: Array<{ func: xdr.HostFunction }> }
-    ).operations[0]!.func.invokeContract().args();
+    const args = invokedArgs(tx);
     expect(Address.fromScVal(args[2]!).toString()).toBe(USDC_TOKEN);
   });
 
