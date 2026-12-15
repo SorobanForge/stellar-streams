@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Keypair, MemoText, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
+import { Keypair, MemoNone, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
 import type { Transaction } from '@stellar/stellar-sdk';
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 import { MAX_BATCH_STREAMS, StreamsError } from './index.js';
@@ -43,7 +43,8 @@ function validParams(overrides: Partial<CreateStreamsParams> = {}): CreateStream
 function createStreamsArgs(rpc: ReturnType<typeof mockRpc>): xdr.ScVal[] {
   const [tx] = rpc.prepareTransaction.mock.calls[0]!;
   const op = (tx as unknown as { operations: Array<{ func: xdr.HostFunction }> }).operations[0]!;
-  return op.func.invokeContract().args();
+  if (op.func.type !== 'hostFunctionTypeInvokeContract') throw new Error('unexpected host function');
+  return op.func.invokeContract.args;
 }
 
 /** Scripts a batch that simulates, submits and confirms successfully. */
@@ -158,16 +159,12 @@ describe('createStreams encoding and result', () => {
     expect(scValToNative(createStreamsArgs(rpc)[2]!)).toHaveLength(MAX_BATCH_STREAMS);
   });
 
-  it('passes WriteOptions through to the submission', async () => {
-    await makeClient().createStreams(validParams(), {
-      fee: '2500000',
-      memo: { type: 'text', value: 'payroll' },
-    });
+  it('passes the fee write option through to the submission', async () => {
+    await makeClient().createStreams(validParams(), { fee: '2500000' });
 
     const tx = rpc.simulateTransaction.mock.calls[0]![0] as Transaction;
     expect(tx.fee).toBe('2500000');
-    expect(tx.memo.type).toBe(MemoText);
-    expect(tx.memo.value!.toString()).toBe('payroll');
+    expect(tx.memo.type).toBe(MemoNone);
   });
 });
 

@@ -15,9 +15,10 @@
   },
   "dependencies": {
     "@stellar-starter-kit/types": "workspace:*",
-    "@stellar/stellar-sdk": "^14.5.0"
+    "@stellar/stellar-sdk": "^17.4.0"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@stellar-starter-kit/eslint-config": "workspace:*",
     "@stellar-starter-kit/tsconfig": "workspace:*",
     "typescript": "^6.0.3",

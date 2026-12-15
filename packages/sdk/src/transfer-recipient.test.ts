@@ -5,6 +5,7 @@ import { StreamsError, type StreamsClientOptions } from './index';
 import {
   PUBLIC_KEY,
   fakeTransport,
+  invokedArgs,
   invokedCall,
   makeClient as makeBaseClient,
   sendResponse,
@@ -56,10 +57,9 @@ describe('transferRecipient', () => {
     expect(hash).toBe('abc123');
     const [tx] = rpc.prepareTransaction.mock.calls[0]!;
     expect(invokedCall(tx).method).toBe('transfer_recipient');
-    const op = (tx as unknown as { operations: Array<{ func: xdr.HostFunction }> }).operations[0]!;
-    const args = op.func.invokeContract().args();
+    const args = invokedArgs(tx);
     expect(args).toHaveLength(3);
-    expect(args[0]!.switch()).toBe(xdr.ScValType.scvU64());
+    expect(args[0]!.type).toBe('scvU64');
     expect(scValToNative(args[0]!)).toBe(7n);
     expect(scValToNative(args[1]!)).toBe(PUBLIC_KEY);
     expect(scValToNative(args[2]!)).toBe(newRecipient);

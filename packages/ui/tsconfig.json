@@ -1,6 +1,7 @@
 {
   "extends": "../tsconfig/react-library.json",
   "compilerOptions": {
+    "types": ["node"],
     "outDir": "./dist",
     "rootDir": "./src",
     "declaration": true,

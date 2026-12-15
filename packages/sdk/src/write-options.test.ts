@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import {
+  Address,
   Memo,
-  MemoID,
   MemoNone,
-  MemoText,
   SorobanDataBuilder,
   Transaction,
   xdr,
@@ -12,6 +11,7 @@ import {
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 import { StreamsError, type SimulationResult } from './index.js';
 import {
+  CONTRACT_ID,
   fakeTransport,
   makeClient,
   makeEscrowClient,
@@ -48,24 +48,22 @@ describe('custom fee and memo on writes', () => {
     vi.restoreAllMocks();
   });
 
-  it('overrides the default base fee and attaches a text memo', async () => {
-    await makeClient().withdraw(1, {
-      fee: '2500000',
-      memo: { type: 'text', value: 'INV-2026-0042' },
-    });
+  it('overrides the default base fee', async () => {
+    await makeClient().withdraw(1, { fee: '2500000' });
 
     const tx = rpc.simulateTransaction.mock.calls[0]![0] as Transaction;
     expect(tx.fee).toBe('2500000');
-    expect(tx.memo.type).toBe(MemoText);
-    expect(tx.memo.value!.toString()).toBe('INV-2026-0042');
+    expect(tx.memo.type).toBe(MemoNone);
   });
 
-  it('attaches an id memo', async () => {
-    await makeClient().withdraw(1, { memo: { type: 'id', value: '9007199254740993' } });
-
-    const tx = rpc.simulateTransaction.mock.calls[0]![0] as Transaction;
-    expect(tx.memo.type).toBe(MemoID);
-    expect(tx.memo.value!.toString()).toBe('9007199254740993');
+  it('rejects a memo because Soroban transactions cannot carry one', async () => {
+    await expect(
+      makeClient().withdraw(1, { memo: { type: 'text', value: 'INV-2026-0042' } }),
+    ).rejects.toThrow('Soroban transactions cannot have a memo');
+    await expect(
+      makeClient().withdraw(1, { memo: { type: 'id', value: '9007199254740993' } }),
+    ).rejects.toThrow('Soroban transactions cannot have a memo');
+    expect(rpc.calls()).toBe(0);
   });
 
   it('keeps the default fee and no memo when neither option is passed', async () => {
@@ -77,14 +75,11 @@ describe('custom fee and memo on writes', () => {
   });
 
   it('applies to every write path, including escrow calls', async () => {
-    await makeEscrowClient().fundEscrow(1, {
-      fee: '5000',
-      memo: { type: 'text', value: 'escrow' },
-    });
+    await makeEscrowClient().fundEscrow(1, { fee: '5000' });
 
     const tx = rpc.simulateTransaction.mock.calls[0]![0] as Transaction;
     expect(tx.fee).toBe('5000');
-    expect(tx.memo.type).toBe(MemoText);
+    expect(tx.memo.type).toBe(MemoNone);
   });
 
   it('rejects malformed fees and memos before any network call', async () => {
@@ -242,7 +237,21 @@ describe('simulateOnly dry runs', () => {
   });
 
   it('returns discovered auth entries', async () => {
-    const auth = [{} as xdr.SorobanAuthorizationEntry];
+    const auth = [
+      new xdr.SorobanAuthorizationEntry({
+        credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+        rootInvocation: new xdr.SorobanAuthorizedInvocation({
+          function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+            new xdr.InvokeContractArgs({
+              contractAddress: new Address(CONTRACT_ID).toScAddress(),
+              functionName: 'withdraw',
+              args: [],
+            }),
+          ),
+          subInvocations: [],
+        }),
+      }),
+    ];
     rpc.simulateTransaction.mockResolvedValue(
       simulationSuccess(xdr.ScVal.scvVoid(), {
         transactionData: new SorobanDataBuilder().setResources(10, 20, 30),
@@ -282,16 +291,15 @@ describe('simulateOnly dry runs', () => {
     expect(rpc.sendTransaction).not.toHaveBeenCalled();
   });
 
-  it('attaches fee and memo to the dry-run transaction', async () => {
+  it('attaches the fee to the dry-run transaction', async () => {
     rpc.simulateTransaction.mockResolvedValue(simulationWithResources(10, 20, 30));
 
     const result = await makeClient({ transport: rpc, signTransaction }).withdraw(1, {
       simulateOnly: true,
       fee: '7000',
-      memo: { type: 'id', value: 42 },
     });
 
     expect('transaction' in result && result.transaction.fee).toBe('7000');
-    expect('transaction' in result && result.transaction.memo).toEqual(Memo.id('42'));
+    expect('transaction' in result && result.transaction.memo.type).toBe(MemoNone);
   });
 });
