@@ -1617,6 +1617,49 @@ export class StreamsClient extends SorobanClient {
   }
 
   /**
+   * Fetch multiple streams by id in a single simulation.
+   *
+   * The returned array is aligned with `ids`: each position holds the stream
+   * for that id, or `null` when no stream exists. Duplicate ids are encoded
+   * once and their result is repeated in the output. An empty input resolves
+   * to `[]` without an RPC call.
+   *
+   * @param ids - Stream ids as `bigint`, `number`, or decimal strings.
+   * @returns Streams aligned with `ids`, with `null` for missing ids.
+   * @throws StreamsError when the simulation fails with a contract error.
+   * @example
+   * ```typescript
+   * const streams = await client.getStreams([1n, 2n, 3n]);
+   * const found = streams.filter((stream): stream is Stream => stream !== null);
+   * ```
+   */
+  async getStreams(ids: readonly (bigint | number | string)[]): Promise<(Stream | null)[]> {
+    if (ids.length === 0) return [];
+    const normalized = ids.map((id) => BigInt(id));
+    const unique: bigint[] = [];
+    const positions: number[] = [];
+    const indexById = new Map<string, number>();
+    for (const id of normalized) {
+      const key = id.toString();
+      let index = indexById.get(key);
+      if (index === undefined) {
+        index = unique.length;
+        indexById.set(key, index);
+        unique.push(id);
+      }
+      positions.push(index);
+    }
+    const raw = await this.simulate('get_streams', nativeToScVal(unique, { type: 'u64' }));
+    if (!Array.isArray(raw)) {
+      throw new ContractResponseError('get_streams', '<response>', 'an array');
+    }
+    const decoded = raw.map((entry) =>
+      entry === null || entry === undefined ? null : normalizeStream(entry),
+    );
+    return positions.map((index) => decoded[index] ?? null);
+  }
+
+  /**
    * Fetch protocol configuration: who can set the treasury and the protocol fee.
    *
    * @returns The admin, treasury and `feeBps`, or `null` when the contract has
