@@ -2948,8 +2948,7 @@ function describeTransactionResult(result: xdr.TransactionResult | undefined): s
     const op = opResults[0];
     if (op && op.type === 'opInner') {
       const tr = op.tr;
-      const opCode =
-        tr.type === 'invokeHostFunction' ? tr.invokeHostFunctionResult.type : tr.type;
+      const opCode = tr.type === 'invokeHostFunction' ? tr.invokeHostFunctionResult.type : tr.type;
       return opCode ? `${code} (${opCode})` : code;
     }
     return code;

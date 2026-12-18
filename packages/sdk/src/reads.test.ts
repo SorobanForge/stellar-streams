@@ -129,11 +129,7 @@ describe('getStreams batch read', () => {
     const rpc = fakeTransport();
     rpc.simulateTransaction.mockResolvedValue(
       simulationSuccess(
-        xdr.ScVal.scvVec([
-          streamScVal({ id: 7n }),
-          xdr.ScVal.scvVoid(),
-          streamScVal({ id: 9n }),
-        ]),
+        xdr.ScVal.scvVec([streamScVal({ id: 7n }), xdr.ScVal.scvVoid(), streamScVal({ id: 9n })]),
       ),
     );
     const client = makeClient({ transport: rpc });
