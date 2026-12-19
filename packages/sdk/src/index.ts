@@ -1007,7 +1007,8 @@ export type EscrowErrorCode =
   | 'MILESTONE_SCHEDULE_NOT_FOUND'
   | 'MILESTONE_INDEX_OUT_OF_RANGE'
   | 'MILESTONE_ALREADY_RELEASED'
-  | 'MILESTONE_SCHEDULE_INVALID';
+  | 'MILESTONE_SCHEDULE_INVALID'
+  | 'INVALID_ARBITER';
 
 /** Events requested per `getEvents` call when {@link StreamsClient.listStreams} pages. */
 export const DEFAULT_EVENT_PAGE_SIZE = 100;
@@ -1107,6 +1108,7 @@ const ESCROW_ERROR_CODES: Record<number, EscrowErrorCode> = {
   11: 'MILESTONE_INDEX_OUT_OF_RANGE',
   12: 'MILESTONE_ALREADY_RELEASED',
   13: 'MILESTONE_SCHEDULE_INVALID',
+  14: 'INVALID_ARBITER',
 };
 
 /** The escrow counterpart of `StreamsError`; raised for `EscrowClient` failures. */
@@ -1122,6 +1124,97 @@ export class EscrowError extends Error {
     this.contractCode = contractCode;
     this.code = contractCode === undefined ? undefined : ESCROW_ERROR_CODES[contractCode];
   }
+}
+
+/** Every contract error code the SDK can carry, across all three contracts. */
+export type ContractErrorCode = StreamErrorCode | SplitErrorCode | EscrowErrorCode;
+
+/**
+ * The one place user-facing text for every contract error code lives. The
+ * messages are short, fixed English sentences and never include raw contract
+ * codes, RPC details or diagnostics.
+ */
+const ERROR_DESCRIPTIONS: Record<ContractErrorCode, string> = {
+  // Stream contract
+  INVALID_AMOUNT: 'Enter an amount greater than zero.',
+  INVALID_TIME_RANGE: 'The end time must be after the start time.',
+  INVALID_CLIFF: 'The cliff time is outside the stream period.',
+  STREAM_NOT_FOUND: 'This stream was not found.',
+  NOTHING_TO_WITHDRAW: 'Nothing has vested to withdraw yet.',
+  UNAUTHORIZED: 'You are not allowed to do that.',
+  INVALID_FEE: 'The fee is not valid for this operation.',
+  ALREADY_CANCELLED: 'This stream is already cancelled.',
+  ALREADY_INITIALIZED: 'The contract is already set up.',
+  TREASURY_NOT_SET: 'The treasury address is not set.',
+  METADATA_TOO_LONG: 'The label or reference is too long.',
+  INVALID_START_TIME: 'The start time is not valid.',
+  EMPTY_BATCH: 'Select at least one stream.',
+  BATCH_TOO_LARGE: 'Too many streams in one request.',
+  BATCH_OVERFLOW: 'The batch total is too large.',
+  STREAM_PAUSED: 'This stream is paused.',
+  NOT_PAUSED: 'This stream is not paused.',
+  STREAM_COMPLETED: 'This stream is already complete.',
+  AMOUNT_OVERFLOW: 'The amount is too large.',
+  REDUCTION_BELOW_VESTED: 'You cannot reduce below the vested amount.',
+  INVALID_REDUCTION: 'The new amount is not valid.',
+  SAME_RECIPIENT: 'The new recipient is the same as the current one.',
+  PAUSE_WINDOW_EXCEEDED: 'The pause limit has been reached.',
+  INVALID_STATE_TRANSITION: 'This action is not allowed in the current state.',
+  // Splits contract
+  EmptyRecipients: 'Add at least one recipient.',
+  LengthMismatch: 'The recipient and share lists must be the same length.',
+  InvalidShares: 'The shares are not valid.',
+  InvalidAmount: 'Enter an amount greater than zero.',
+  DuplicateRecipient: 'Each recipient can appear only once.',
+  SplitNotFound: 'This split was not found.',
+  Unauthorized: 'You are not allowed to do that.',
+  ShareOverflow: 'The total shares are too large.',
+  // Escrow contract
+  ESCROW_NOT_FOUND: 'This escrow was not found.',
+  ESCROW_ALREADY_EXISTS: 'This escrow already exists.',
+  UNAUTHORIZED_OPERATION: 'You are not allowed to do that.',
+  DEADLINE_NOT_REACHED: 'The deadline has not passed yet.',
+  DEADLINE_EXPIRED: 'The deadline has passed.',
+  ALREADY_FINALIZED: 'This escrow is already closed.',
+  INVALID_DEADLINE: 'The deadline must be in the future.',
+  MILESTONE_SCHEDULE_NOT_FOUND: 'This escrow has no milestone schedule.',
+  MILESTONE_INDEX_OUT_OF_RANGE: 'That milestone does not exist.',
+  MILESTONE_ALREADY_RELEASED: 'That milestone was already released.',
+  MILESTONE_SCHEDULE_INVALID: 'The milestone schedule is not valid.',
+  INVALID_ARBITER: 'The arbiter must differ from the payer and payee.',
+};
+
+/**
+ * Return a short, safe English message for a stream, split or escrow contract
+ * error. Known codes (on {@link StreamsError}, {@link EscrowError}, or any
+ * error carrying a {@link SplitErrorCode}) map to a fixed sentence. Anything
+ * else falls back to the original message, untouched, so callers never see raw
+ * codes or stack details added by this helper.
+ *
+ * @example
+ * ```typescript
+ * import { describeError } from '@stellar-starter-kit/sdk';
+ *
+ * try {
+ *   await client.withdraw(streamId);
+ * } catch (error) {
+ *   showToast(describeError(error));
+ * }
+ * ```
+ */
+export function describeError(error: unknown): string {
+  if (typeof error === 'object' && error !== null) {
+    const code = (error as { code?: unknown }).code;
+    if (
+      typeof code === 'string' &&
+      Object.prototype.hasOwnProperty.call(ERROR_DESCRIPTIONS, code)
+    ) {
+      return ERROR_DESCRIPTIONS[code as ContractErrorCode];
+    }
+  }
+  if (error instanceof Error && error.message.length > 0) return error.message;
+  if (typeof error === 'string' && error.length > 0) return error;
+  return 'The transaction failed.';
 }
 
 /** Arguments for {@link EscrowClient.releaseMilestone}. */
