@@ -43,7 +43,7 @@
     "invoke:escrow": "node scripts/run.js invoke-escrow"
   },
   "devDependencies": {
-    "@changesets/cli": "^2.31.1",
+    "@changesets/cli": "^3.2.0",
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
     "@stellar-starter-kit/eslint-config": "workspace:*",
