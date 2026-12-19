@@ -22,6 +22,7 @@ import type {
   CreateEscrowParams,
   CreateStreamParams,
   Escrow,
+  Split,
   Stream,
   StreamConfig,
 } from '@stellar-starter-kit/types';
@@ -29,6 +30,7 @@ import {
   ContractResponseError,
   normalizeConfig,
   normalizeEscrow,
+  normalizeSplit,
   normalizeStream,
 } from '@stellar-starter-kit/types';
 import { parseTokenAmount } from '@stellar-starter-kit/utils';
@@ -80,6 +82,19 @@ export interface VestingSummary {
   vested: bigint;
   /** Vested-but-unclaimed amount the recipient could withdraw right now. */
   claimable: bigint;
+}
+
+/**
+ * What a `withdraw` call would pay right now, mirroring the contract's
+ * `WithdrawPreview` struct. All three amounts are in the token's smallest unit.
+ */
+export interface WithdrawPreview {
+  /** Claimable amount before the protocol fee. */
+  gross: bigint;
+  /** Protocol fee that would be sent to the treasury. */
+  fee: bigint;
+  /** Amount the recipient would actually receive. */
+  net: bigint;
 }
 
 /** The result of a submitted write. */
@@ -856,7 +871,41 @@ export type SplitErrorCode =
   | 'DuplicateRecipient'
   | 'SplitNotFound'
   | 'Unauthorized'
-  | 'ShareOverflow';
+  | 'ShareOverflow'
+  | 'RecipientIndexOutOfBounds'
+  | 'InvalidStateTransition';
+
+/** The splits contract's numeric codes, kept in sync with `SplitError`. */
+const SPLIT_ERROR_CODES: Record<number, SplitErrorCode> = {
+  1: 'EmptyRecipients',
+  2: 'LengthMismatch',
+  3: 'InvalidShares',
+  4: 'InvalidAmount',
+  5: 'DuplicateRecipient',
+  6: 'SplitNotFound',
+  7: 'Unauthorized',
+  8: 'ShareOverflow',
+  9: 'RecipientIndexOutOfBounds',
+  10: 'InvalidStateTransition',
+};
+
+/**
+ * Raised when a splits-contract call fails with one of its own errors.
+ * `code` is the stable name and `contractCode` is the raw numeric value.
+ */
+export class SplitsError extends Error {
+  /** Stable identifier for the contract error, e.g. `SplitNotFound`. */
+  readonly code?: SplitErrorCode;
+  /** The raw numeric code from the contract's `SplitError` enum. */
+  readonly contractCode?: number;
+
+  constructor(message: string, contractCode?: number) {
+    super(message);
+    this.name = 'SplitsError';
+    this.contractCode = contractCode;
+    this.code = contractCode === undefined ? undefined : SPLIT_ERROR_CODES[contractCode];
+  }
+}
 /**
  * The one place the stream contract's numeric codes are named. Must stay in
  * sync with the `StreamError` enum in `contracts/stream/src/lib.rs`; codes
@@ -1295,6 +1344,18 @@ abstract class SorobanClient {
   /** Simulates a read-only call on the client's contract and returns the decoded result. */
   protected simulate(method: string, ...args: xdr.ScVal[]): Promise<unknown> {
     return this.simulateOn(this.contract, method, ...args);
+  }
+
+  /** Simulates a read-only call and rejects with AbortError when `signal` aborts. */
+  protected async simulateRead(
+    method: string,
+    args: xdr.ScVal[],
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    throwIfAborted(signal);
+    const result = await this.simulate(method, ...args);
+    throwIfAborted(signal);
+    return result;
   }
 
   /** Simulates a read-only call on any contract and returns the decoded result. */
@@ -1783,6 +1844,45 @@ export class StreamsClient extends SorobanClient {
    */
   async vested(id: bigint | number | string): Promise<bigint> {
     return (await this.simulate('vested', nativeToScVal(BigInt(id), { type: 'u64' }))) as bigint;
+  }
+
+  /**
+   * The part of a stream's total that has not vested yet, in the token's
+   * smallest unit — `totalAmount - vested`, clamped at zero.
+   *
+   * @param id - Stream id as `bigint`, `number`, or decimal string.
+   * @param signal - Cancels the read; a pre-aborted signal makes no RPC call.
+   * @returns Unvested amount as a `bigint`.
+   * @throws StreamsError when the simulation fails with a contract error, e.g.
+   *   `STREAM_NOT_FOUND` (contract error `#4`) for an unknown id.
+   */
+  async getUnvested(id: bigint | number | string, signal?: AbortSignal): Promise<bigint> {
+    const idArg = nativeToScVal(BigInt(id), { type: 'u64' });
+    const raw = await this.simulateRead('unvested', [idArg], signal);
+    if (typeof raw !== 'bigint') {
+      throw new ContractResponseError('unvested', '<response>', 'a bigint');
+    }
+    return raw;
+  }
+
+  /**
+   * Preview what {@link withdraw} would pay right now: the gross claimable
+   * amount, the protocol fee and the net recipient payout, all from the
+   * contract's own calculation.
+   *
+   * @param id - Stream id as `bigint`, `number`, or decimal string.
+   * @param signal - Cancels the read; a pre-aborted signal makes no RPC call.
+   * @returns `{ gross, fee, net }` as `bigint` amounts in the token's smallest unit.
+   * @throws StreamsError when the simulation fails with a contract error, e.g.
+   *   `STREAM_NOT_FOUND` or `STREAM_PAUSED`.
+   */
+  async previewWithdraw(
+    id: bigint | number | string,
+    signal?: AbortSignal,
+  ): Promise<WithdrawPreview> {
+    const idArg = nativeToScVal(BigInt(id), { type: 'u64' });
+    const raw = await this.simulateRead('preview_withdraw', [idArg], signal);
+    return normalizeWithdrawPreview(raw);
   }
 
   /**
@@ -2776,6 +2876,96 @@ export class EscrowClient extends SorobanClient {
   }
 }
 
+/** Validate a decoded `WithdrawPreview` struct and keep its amounts as `bigint`. */
+function normalizeWithdrawPreview(raw: unknown): WithdrawPreview {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new ContractResponseError('withdraw preview', '<response>', 'an object');
+  }
+  const { gross, fee, net } = raw as Record<string, unknown>;
+  for (const [field, value] of [
+    ['gross', gross],
+    ['fee', fee],
+    ['net', net],
+  ] as const) {
+    if (typeof value !== 'bigint') {
+      throw new ContractResponseError('withdraw preview', field, 'a bigint');
+    }
+  }
+  return { gross: gross as bigint, fee: fee as bigint, net: net as bigint };
+}
+
+/** Inputs for {@link SplitsClient.distribute}. `amount` is in the token's smallest unit. */
+export interface DistributeSplitParams {
+  /** Split id as `bigint`, `number`, or decimal string. */
+  splitId: bigint | number | string;
+  /** Address funding the distribution; its authorization is required. */
+  from: string;
+  /** Token contract id (`C...`) being distributed. */
+  token: string;
+  /** Amount to distribute, in the token's smallest unit. */
+  amount: bigint | number | string;
+}
+
+/**
+ * A typed client for the splits contract, mirroring `StreamsClient` and
+ * `EscrowClient`: reads simulate against Soroban RPC and writes run through the
+ * same pre-flight, sign, submit, and poll pipeline.
+ */
+export class SplitsClient extends SorobanClient {
+  protected readonly errorCodes = SPLIT_ERROR_CODES;
+
+  protected newContractError(message: string, contractCode: number | undefined): Error {
+    return new SplitsError(message, contractCode);
+  }
+
+  /**
+   * Fetch a split by id and normalize the contract struct into the camelCase
+   * `Split` shape (`id` and u64 fields become decimal strings).
+   *
+   * @param id - Split id as `bigint`, `number`, or decimal string.
+   * @param signal - Cancels the read; a pre-aborted signal makes no RPC call.
+   * @returns The normalized split, or `null` when no split with that id exists.
+   * @throws ContractResponseError when the contract returns a malformed struct.
+   * @throws SplitsError when the simulation fails with a contract error.
+   */
+  async getSplit(id: bigint | number | string, signal?: AbortSignal): Promise<Split | null> {
+    const idArg = nativeToScVal(BigInt(id), { type: 'u64' });
+    const raw = await this.simulateRead('get_split', [idArg], signal);
+    return raw === null ? null : normalizeSplit(raw);
+  }
+
+  /**
+   * Distribute `amount` of `token` from `from` across a split's recipients in
+   * proportion to their shares. Prepares, signs, submits and polls the
+   * transaction, and accepts the same {@link WriteOptions} as every other write.
+   *
+   * @param params - Split id, funding address, token and amount in smallest units.
+   * @param opts - Per-call write options, including `simulateOnly` and `maxFee`.
+   * @returns The confirmed transaction hash, or a {@link SimulationResult} with
+   *   `simulateOnly: true`.
+   * @throws Error when `from`, `token` or `amount` is invalid, or no wallet is connected.
+   * @throws SplitsError when the contract rejects the call.
+   */
+  async distribute<O extends WriteOptions = WriteOptions>(
+    params: DistributeSplitParams,
+    opts: O = {} as O,
+  ): Promise<WriteResultFor<O>> {
+    assertAddress(params.from, 'from');
+    assertTokenId(params.token);
+    const amount = parseAmount(params.amount.toString());
+    return this.invoke(
+      'distribute',
+      [
+        nativeToScVal(BigInt(params.splitId), { type: 'u64' }),
+        addressToScVal(params.from),
+        addressToScVal(params.token),
+        nativeToScVal(amount, { type: 'i128' }),
+      ],
+      opts,
+    );
+  }
+}
+
 /** Validate a decoded `VestingSummary` struct and keep both amounts as `bigint`. */
 function normalizeVestingSummary(raw: unknown): VestingSummary {
   if (typeof raw !== 'object' || raw === null) {
@@ -2885,7 +3075,10 @@ function assertTokenId(tokenId: string): void {
   }
 }
 
-function assertAddress(address: string, field: 'sender' | 'recipient' | 'newRecipient'): void {
+function assertAddress(
+  address: string,
+  field: 'sender' | 'recipient' | 'newRecipient' | 'from',
+): void {
   if (!StrKey.isValidEd25519PublicKey(address) && !StrKey.isValidContract(address)) {
     throw new Error(
       `Invalid ${field}: ${address}. Expected a G... account address or C... contract address.`,

@@ -14,12 +14,6 @@ feature-depth = 1
 [advisories]
 yanked = "deny"
 ignore = [
-    # paste is unmaintained (RUSTSEC-2024-0436). It is a transitive dependency
-    # of ark-ff -> soroban-env-host (host/test-side crypto only) and is not
-    # compiled into the shipped wasm32v1-none contract artifacts. There is no
-    # patched release; upstream suggests `pastey`, which soroban-env-host has
-    # not adopted yet. Revisit when upgrading soroban-sdk.
-    { id = "RUSTSEC-2024-0436", reason = "transitive soroban test-only dep, no upstream fix; not in shipped WASM" },
     # crypto-bigint v0.5.5 timing variability (RUSTSEC-2026-0387). Transitive
     # dependency via soroban-sdk 27 -> soroban-env-host -> k256 -> ecdsa -> elliptic-curve.
     # This is only used in the test/host environment, not in the shipped contract WASM.
@@ -71,16 +65,10 @@ allow = []
 deny = []
 skip = [
     # Transitive duplicates via soroban-sdk 27 / soroban-env-host 27:
-    { crate = "block-buffer" },
-    { crate = "cpufeatures" },
     { crate = "crate-git-revision" },
-    { crate = "crypto-common" },
-    { crate = "curve25519-dalek" },
     { crate = "darling" },
     { crate = "darling_core" },
     { crate = "darling_macro" },
-    { crate = "digest" },
-    { crate = "fiat-crypto" },
     # proptest 1.12 (dev-only) pulls rand 0.10/getrandom 0.4 alongside the
     # soroban host tree's rand_core 0.6/getrandom 0.2. Neither reaches the
     # shipped WASM; upstream has not unified on a single rand generation.
