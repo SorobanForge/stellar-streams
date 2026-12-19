@@ -658,6 +658,26 @@ fn test_metadata_length_limits() {
 }
 
 #[test]
+fn test_multibyte_label_at_byte_limit_is_accepted_and_preserved() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    // Thirty-two two-byte UTF-8 characters reach the 64-byte cap exactly.
+    let label_bytes = [0xc3, 0xa9].repeat((MAX_LABEL_LEN / 2) as usize);
+    let label = String::from_bytes(&env, &label_bytes);
+    assert_eq!(label.len(), MAX_LABEL_LEN);
+    let reference = empty_string(&env);
+    let id = client
+        .create_stream(&sender, &recipient, &token.id, &1000, &0, &1000, &0, &label, &reference);
+
+    let stored = client.get_stream(&id).unwrap().label;
+    assert_eq!(stored.len(), MAX_LABEL_LEN);
+    assert_eq!(stored, label);
+}
+
+#[test]
 fn test_create_streams_creates_all_in_order() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1938,6 +1958,45 @@ fn test_transfer_recipient_mid_stream() {
     assert_eq!(client.withdraw(&id), 500);
     assert_eq!(token.balance(&new_recipient), 700);
     assert_eq!(token.balance(&recipient), 300);
+    assert_eq!(token.balance(&client.address), 0);
+}
+
+#[test]
+fn test_transfer_recipient_before_start_preserves_full_future_balance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+    let new_recipient = account(&env);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 1000, 2000, 1000);
+    assert_eq!(client.claimable(&id), 0);
+    client.transfer_recipient(&id, &recipient, &new_recipient);
+    assert_eq!(client.get_stream(&id).unwrap().recipient, new_recipient);
+
+    advance_time(&env, 2000);
+    assert_eq!(client.withdraw(&id), 1000);
+    assert_eq!(token.balance(&new_recipient), 1000);
+    assert_eq!(token.balance(&recipient), 0);
+    assert_eq!(token.balance(&client.address), 0);
+}
+
+#[test]
+fn test_transfer_recipient_after_end_moves_unwithdrawn_balance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+    let new_recipient = account(&env);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 1001);
+    assert_eq!(client.claimable(&id), 1000);
+
+    client.transfer_recipient(&id, &recipient, &new_recipient);
+    assert_eq!(client.withdraw(&id), 1000);
+    assert_eq!(token.balance(&new_recipient), 1000);
+    assert_eq!(token.balance(&recipient), 0);
     assert_eq!(token.balance(&client.address), 0);
 }
 
