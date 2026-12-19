@@ -63,6 +63,32 @@ const { hash } = await client.createStream({
 console.log('Stream created in tx:', hash);
 ```
 
+### Create and Pay a Split
+
+`SplitsClient` uses the same signer and RPC options as `StreamsClient`. It
+validates recipient addresses, duplicate recipients, vector lengths, positive
+u32 shares, and the u32 share total before making an RPC call.
+
+```typescript
+import { SplitsClient } from '@stellar-streams/sdk';
+
+const splits = new SplitsClient({
+  contractId: process.env.NEXT_PUBLIC_SPLITS_CONTRACT_ID!,
+  rpcUrl: 'https://soroban-testnet.stellar.org',
+  networkPassphrase: 'Test SDF Network ; September 2015',
+  publicKey: walletAddress,
+  signTransaction,
+});
+
+const splitId = await splits.nextSplitId();
+await splits.createSplit({
+  creator: walletAddress,
+  recipients: [contributorA, contributorB],
+  shares: [3, 1],
+});
+await splits.distribute(splitId, walletAddress, tokenContractId, '1000000');
+```
+
 ### Inspect and Withdraw
 
 ```typescript

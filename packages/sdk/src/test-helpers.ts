@@ -12,6 +12,7 @@ import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 import { vi } from 'vitest';
 import {
   EscrowClient,
+  SplitsClient,
   StreamsClient,
   type StreamsClientOptions,
   type StreamsTransport,
@@ -48,14 +49,17 @@ export class FakeTransport implements StreamsTransport {
     throw new Error('getTransaction was not scripted for this test');
   });
 
-  readonly getLatestLedger = vi.fn<StreamsTransport['getLatestLedger']>(async () => ({
-    id: 'ledger-hash',
-    sequence: LATEST_LEDGER,
-    protocolVersion: '22',
-    closeTime: '0',
-    headerXdr: undefined,
-    metadataXdr: undefined,
-  }) as unknown as SorobanRpc.Api.GetLatestLedgerResponse);
+  readonly getLatestLedger = vi.fn<StreamsTransport['getLatestLedger']>(
+    async () =>
+      ({
+        id: 'ledger-hash',
+        sequence: LATEST_LEDGER,
+        protocolVersion: '22',
+        closeTime: '0',
+        headerXdr: undefined,
+        metadataXdr: undefined,
+      }) as unknown as SorobanRpc.Api.GetLatestLedgerResponse,
+  );
 
   readonly getEvents = vi.fn<StreamsTransport['getEvents']>(async () => {
     throw new Error('getEvents was not scripted for this test');
@@ -154,6 +158,10 @@ export function makeClient(overrides: Partial<StreamsClientOptions> = {}): Strea
 
 export function makeEscrowClient(overrides: Partial<StreamsClientOptions> = {}): EscrowClient {
   return new EscrowClient(clientOptions(overrides));
+}
+
+export function makeSplitsClient(overrides: Partial<StreamsClientOptions> = {}): SplitsClient {
+  return new SplitsClient(clientOptions(overrides));
 }
 
 /** A successful simulation whose return value is `retval`. */
