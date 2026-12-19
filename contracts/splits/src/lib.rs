@@ -1,5 +1,8 @@
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
 use contract_version::CONTRACT_VERSION;
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env, Vec,
@@ -185,6 +188,17 @@ impl SplitsContract {
     /// Fetch a split by id.
     pub fn get_split(env: Env, split_id: u64) -> Option<Split> {
         env.storage().persistent().get(&DataKey::Split(split_id))
+    }
+
+    /// Return the configured share weights of `split_id`, in recipient order.
+    ///
+    /// Unlike [`SplitsContract::recipient_share`], which previews a payout
+    /// amount, this view exposes the stored weights that line up with
+    /// `recipients` in [`SplitsContract::get_split`]. An unknown split returns
+    /// `None`.
+    pub fn get_recipient_shares(env: Env, split_id: u64) -> Option<Vec<u32>> {
+        let split: Option<Split> = env.storage().persistent().get(&DataKey::Split(split_id));
+        split.map(|split| split.shares)
     }
 
     /// Return the amount every recipient would receive for a hypothetical

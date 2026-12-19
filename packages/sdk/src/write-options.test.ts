@@ -1,12 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
-import {
-  Address,
-  MemoNone,
-  SorobanDataBuilder,
-  Transaction,
-  xdr,
-} from '@stellar/stellar-sdk';
+import { Address, MemoNone, SorobanDataBuilder, Transaction, xdr } from '@stellar/stellar-sdk';
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 import { StreamsError, type SimulationResult } from './index.js';
 import {

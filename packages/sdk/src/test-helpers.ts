@@ -243,6 +243,52 @@ export function streamScVal(overrides: Partial<Record<string, unknown>> = {}): x
   });
 }
 
+/** Encodes a `Split` struct the way the contract's `get_split` returns it. */
+export function splitScVal(overrides: Partial<Record<string, unknown>> = {}): xdr.ScVal {
+  const value = {
+    creator: PUBLIC_KEY,
+    distributed: false,
+    id: 1n,
+    recipients: [PUBLIC_KEY],
+    shares: [100],
+    total_shares: 100,
+    ...overrides,
+  } as {
+    creator: string;
+    distributed: boolean;
+    id: bigint;
+    recipients: string[];
+    shares: number[];
+    total_shares: number;
+  };
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('creator'),
+      val: new Address(value.creator).toScVal(),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('distributed'),
+      val: xdr.ScVal.scvBool(value.distributed),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('id'),
+      val: nativeToScVal(value.id, { type: 'u64' }),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('recipients'),
+      val: xdr.ScVal.scvVec(value.recipients.map((recipient) => new Address(recipient).toScVal())),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('shares'),
+      val: xdr.ScVal.scvVec(value.shares.map((share) => nativeToScVal(share, { type: 'u32' }))),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('total_shares'),
+      val: nativeToScVal(value.total_shares, { type: 'u32' }),
+    }),
+  ]);
+}
+
 /** Encodes an `Escrow` struct the way the contract's `get_escrow` returns it. */
 export function escrowScVal(overrides: Partial<Record<string, unknown>> = {}): xdr.ScVal {
   const value = {
@@ -384,10 +430,13 @@ export function createdEvent(
     amount = 1_000_000_000n,
     ...event
   } = overrides as { sender?: string; recipient?: string; amount?: bigint };
+  const ledger = (event as { ledger?: number }).ledger ?? 100;
   return {
-    id: '0000000001-0000000001',
+    // Unique per ledger and stream, as real event ids are, so a scan that
+    // skips already-seen events never mistakes two events for one.
+    id: `${String(ledger).padStart(19, '0')}-${String(id).padStart(10, '0')}`,
     type: 'contract',
-    ledger: 100,
+    ledger,
     contractId: new Contract(CONTRACT_ID),
     topic: [
       xdr.ScVal.scvSymbol('stream'),
