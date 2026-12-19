@@ -9,7 +9,7 @@ use soroban_sdk::{
 
 #[path = "../../test-support/test_support.rs"]
 mod support;
-use support::{account, advance_time, empty_string, TestToken};
+use support::{account, advance_time, empty_string, events_with_topics, TestToken};
 
 fn register(env: &Env) -> StreamContractClient<'_> {
     StreamContractClient::new(env, &env.register(StreamContract, ()))
@@ -655,6 +655,26 @@ fn test_metadata_length_limits() {
 
     // The rejections happened before any transfer.
     assert_eq!(token.balance(&sender), 1000);
+}
+
+#[test]
+fn test_multibyte_label_at_byte_limit_is_accepted_and_preserved() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    // Thirty-two two-byte UTF-8 characters reach the 64-byte cap exactly.
+    let label_bytes = [0xc3, 0xa9].repeat((MAX_LABEL_LEN / 2) as usize);
+    let label = String::from_bytes(&env, &label_bytes);
+    assert_eq!(label.len(), MAX_LABEL_LEN);
+    let reference = empty_string(&env);
+    let id = client
+        .create_stream(&sender, &recipient, &token.id, &1000, &0, &1000, &0, &label, &reference);
+
+    let stored = client.get_stream(&id).unwrap().label;
+    assert_eq!(stored.len(), MAX_LABEL_LEN);
+    assert_eq!(stored, label);
 }
 
 #[test]
@@ -1942,6 +1962,45 @@ fn test_transfer_recipient_mid_stream() {
 }
 
 #[test]
+fn test_transfer_recipient_before_start_preserves_full_future_balance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+    let new_recipient = account(&env);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 1000, 2000, 1000);
+    assert_eq!(client.claimable(&id), 0);
+    client.transfer_recipient(&id, &recipient, &new_recipient);
+    assert_eq!(client.get_stream(&id).unwrap().recipient, new_recipient);
+
+    advance_time(&env, 2000);
+    assert_eq!(client.withdraw(&id), 1000);
+    assert_eq!(token.balance(&new_recipient), 1000);
+    assert_eq!(token.balance(&recipient), 0);
+    assert_eq!(token.balance(&client.address), 0);
+}
+
+#[test]
+fn test_transfer_recipient_after_end_moves_unwithdrawn_balance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+    let new_recipient = account(&env);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 1001);
+    assert_eq!(client.claimable(&id), 1000);
+
+    client.transfer_recipient(&id, &recipient, &new_recipient);
+    assert_eq!(client.withdraw(&id), 1000);
+    assert_eq!(token.balance(&new_recipient), 1000);
+    assert_eq!(token.balance(&recipient), 0);
+    assert_eq!(token.balance(&client.address), 0);
+}
+
+#[test]
 fn test_transfer_recipient_moves_unclaimed_vested_balance() {
     let env = Env::default();
     env.mock_all_auths();
@@ -2134,9 +2193,9 @@ fn test_set_metadata_updates_fields_and_emits_event() {
     client.set_metadata(&id, &sender, &label, &reference);
 
     // Checked first: the event log only holds the most recent invocation's
-    // events.
+    // events. The shared helper selects the event by its topic pair.
     assert_eq!(
-        env.events().all().filter_by_contract(&client.address),
+        events_with_topics(&env, &client.address, "stream", "metadata"),
         [StreamMetadataUpdated {
             id,
             sender: sender.clone(),
@@ -2690,4 +2749,56 @@ fn test_close_stream_success_and_double_close() {
 
     // Double close returns StreamNotFound.
     assert_eq!(client.try_close_stream(&id), Err(Ok(StreamError::StreamNotFound)));
+}
+
+/// Documented numeric codes for every `StreamError` variant, in enum order.
+const STREAM_ERROR_TABLE: &[(u32, StreamError)] = &[
+    (1, StreamError::InvalidAmount),
+    (2, StreamError::InvalidTimeRange),
+    (3, StreamError::InvalidCliff),
+    (4, StreamError::StreamNotFound),
+    (5, StreamError::NothingToWithdraw),
+    (6, StreamError::Unauthorized),
+    (7, StreamError::InvalidFee),
+    (8, StreamError::AlreadyCancelled),
+    (9, StreamError::AlreadyInitialized),
+    (10, StreamError::TreasuryNotSet),
+    (11, StreamError::MetadataTooLong),
+    (12, StreamError::InvalidStartTime),
+    (13, StreamError::EmptyBatch),
+    (14, StreamError::BatchTooLarge),
+    (15, StreamError::BatchOverflow),
+    (16, StreamError::StreamPaused),
+    (17, StreamError::NotPaused),
+    (18, StreamError::StreamCompleted),
+    (19, StreamError::AmountOverflow),
+    (20, StreamError::ReductionBelowVested),
+    (21, StreamError::InvalidReduction),
+    (22, StreamError::SameRecipient),
+    (23, StreamError::PauseWindowExceeded),
+    (24, StreamError::InvalidStateTransition),
+];
+
+#[test]
+fn test_stream_error_codes_match_documented_table() {
+    for (code, variant) in STREAM_ERROR_TABLE {
+        assert_eq!(*variant as u32, *code, "{variant:?} changed its code");
+        assert_eq!(
+            soroban_sdk::Error::from(*variant),
+            soroban_sdk::Error::from_contract_error(*code)
+        );
+        assert_eq!(
+            StreamError::try_from(soroban_sdk::Error::from_contract_error(*code)),
+            Ok(*variant),
+            "code {code} no longer decodes to {variant:?}"
+        );
+    }
+
+    // Appending a variant without adding it to the table makes the next code
+    // decode successfully, which fails here.
+    let next = STREAM_ERROR_TABLE.iter().map(|(code, _)| *code).max().unwrap() + 1;
+    assert!(
+        StreamError::try_from(soroban_sdk::Error::from_contract_error(next)).is_err(),
+        "code {next} decodes: add the new variant to STREAM_ERROR_TABLE and the docs"
+    );
 }
