@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk';
+import { Keypair, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
+import { StreamsError } from './index';
 import {
   CONTRACT_ID,
   PUBLIC_KEY,
   fakeTransport,
+  invokedArgs,
   invokedCall,
   makeClient,
   simulateByMethod,
+  simulationError,
   simulationSuccess,
   streamScVal,
 } from './test-helpers';
@@ -110,5 +113,47 @@ describe('read call decoding', () => {
       { contractId: CONTRACT_ID, method: 'get_stream' },
       { contractId: CONTRACT_ID, method: 'next_stream_id' },
     ]);
+  });
+});
+
+describe('getStreams batch read', () => {
+  it('returns an empty array without an RPC call', async () => {
+    const rpc = fakeTransport();
+    const client = makeClient({ transport: rpc });
+
+    await expect(client.getStreams([])).resolves.toEqual([]);
+    expect(rpc.calls()).toBe(0);
+  });
+
+  it('returns streams aligned with the input and null for missing ids', async () => {
+    const rpc = fakeTransport();
+    rpc.simulateTransaction.mockResolvedValue(
+      simulationSuccess(
+        xdr.ScVal.scvVec([streamScVal({ id: 7n }), xdr.ScVal.scvVoid(), streamScVal({ id: 9n })]),
+      ),
+    );
+    const client = makeClient({ transport: rpc });
+
+    const streams = await client.getStreams([7, '7', 99, 9n]);
+
+    expect(streams.map((stream) => stream?.id ?? null)).toEqual(['7', '7', null, '9']);
+    expect(rpc.simulateTransaction).toHaveBeenCalledTimes(1);
+    const [tx] = rpc.simulateTransaction.mock.calls[0]!;
+    expect(invokedCall(tx)).toEqual({ contractId: CONTRACT_ID, method: 'get_streams' });
+    // Duplicate ids are encoded once, preserving first-seen order.
+    expect(scValToNative(invokedArgs(tx)[0]!)).toEqual([7n, 99n, 9n]);
+  });
+
+  it('maps a contract error from get_streams', async () => {
+    const rpc = fakeTransport();
+    rpc.simulateTransaction.mockResolvedValue(simulationError('HostError: Error(Contract, #4)'));
+
+    const error = (await makeClient({ transport: rpc })
+      .getStreams([1])
+      .catch((e: unknown) => e)) as StreamsError;
+
+    expect(error).toBeInstanceOf(StreamsError);
+    expect(error.code).toBe('STREAM_NOT_FOUND');
+    expect(error.contractCode).toBe(4);
   });
 });

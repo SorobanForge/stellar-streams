@@ -48,14 +48,17 @@ export class FakeTransport implements StreamsTransport {
     throw new Error('getTransaction was not scripted for this test');
   });
 
-  readonly getLatestLedger = vi.fn<StreamsTransport['getLatestLedger']>(async () => ({
-    id: 'ledger-hash',
-    sequence: LATEST_LEDGER,
-    protocolVersion: '22',
-    closeTime: '0',
-    headerXdr: undefined,
-    metadataXdr: undefined,
-  }) as unknown as SorobanRpc.Api.GetLatestLedgerResponse);
+  readonly getLatestLedger = vi.fn<StreamsTransport['getLatestLedger']>(
+    async () =>
+      ({
+        id: 'ledger-hash',
+        sequence: LATEST_LEDGER,
+        protocolVersion: '22',
+        closeTime: '0',
+        headerXdr: undefined,
+        metadataXdr: undefined,
+      }) as unknown as SorobanRpc.Api.GetLatestLedgerResponse,
+  );
 
   readonly getEvents = vi.fn<StreamsTransport['getEvents']>(async () => {
     throw new Error('getEvents was not scripted for this test');
