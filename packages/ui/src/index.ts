@@ -54,6 +54,8 @@ export type {
   ToastVariant,
 } from './toast';
 export { DataTable } from './DataTable';
+export { Pagination } from './Pagination';
+export type { PaginationProps } from './Pagination';
 export type { DataTableColumn, DataTableProps, DataTableSort, SortDirection } from './DataTable';
 export { Popover, Tooltip } from './overlays';
 export type { OverlayAlign, OverlaySide, PopoverProps, TooltipProps } from './overlays';
