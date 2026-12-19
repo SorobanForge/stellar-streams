@@ -1182,6 +1182,35 @@ abstract class SorobanClient {
     this.transport = this.rpc;
   }
 
+  /**
+   * The newest ledger the active RPC host has closed: its sequence and, when
+   * the host reports it, its close time. Compare a cached event cursor's
+   * ledger with `sequence` to see how far behind it is.
+   *
+   * The read goes through the same transport as every other call, so it uses
+   * the active host, fails over to the next on a transport failure, and is
+   * bounded by {@link StreamsClientOptions.requestTimeoutMs}.
+   *
+   * @returns `{ sequence, closeTime }`. `closeTime` is a Unix timestamp in
+   *   seconds, or `null` when the host's RPC version does not report one.
+   * @example
+   * ```typescript
+   * const { sequence } = await client.getLatestLedger();
+   * console.log(`cursor is ${sequence - cursorLedger} ledgers behind`);
+   * ```
+   */
+  async getLatestLedger(): Promise<LatestLedger> {
+    const response = await this.transport.getLatestLedger();
+    // `closeTime` is Unix seconds as a string. Older RPC versions leave it out
+    // even though the response type declares it, so check before converting.
+    const raw: unknown = response.closeTime;
+    const closeTime =
+      typeof raw === 'number' || (typeof raw === 'string' && /^\d+$/.test(raw))
+        ? Number(raw)
+        : null;
+    return { sequence: response.sequence, closeTime };
+  }
+
   /** The RPC host currently serving requests, useful when diagnosing latency. */
   get activeRpcUrl(): string {
     return this.rpc.activeUrl;
@@ -2005,6 +2034,8 @@ export class StreamsClient extends SorobanClient {
    *   before any network call.
    * @throws StreamsError when the token does not implement SEP-41 `decimals`
    *   or `symbol`.
+   * @throws TokenMetadataError when the token answers without usable
+   *   `decimals` or `symbol`.
    * @example
    * ```typescript
    * import { parseTokenAmount } from '@stellar-starter-kit/utils';
@@ -2040,11 +2071,7 @@ export class StreamsClient extends SorobanClient {
       pending = Promise.all([
         this.simulateOn(token, 'decimals'),
         this.simulateOn(token, 'symbol'),
-      ]).then(([decimals, symbol]) => ({
-        contractId: tokenId,
-        decimals: Number(decimals),
-        symbol: String(symbol),
-      }));
+      ]).then(([decimals, symbol]) => toTokenMetadata(tokenId, decimals, symbol));
       this.tokens.set(tokenId, pending);
       pending.catch(() => this.tokens.delete(tokenId));
     }
