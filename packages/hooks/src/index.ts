@@ -20,6 +20,8 @@ export * from './token-metadata.js';
 // `useEscrow.ts` repeats the `EscrowId` type, so its names are re-exported
 // explicitly to keep the barrel free of ambiguous star exports.
 export { isEscrowFinal, useEscrow } from './useEscrow.js';
+export { useStreamConfig } from './useStreamConfig.js';
+export type { UseStreamConfigResult } from './useStreamConfig.js';
 export type { UseEscrowOptions, UseEscrowResult } from './useEscrow.js';
 export type { MutationOptions, MutationResult, MutationStatus } from './mutation.js';
 
@@ -367,21 +369,31 @@ export function useWithdrawStream(
 export function useCancelStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[StreamId]> {
-  const run = useCallback(async (streams: StreamsClient, id: StreamId) => {
-    const key = String(id);
-    const opId = pushOptimistic(streams, key, () => ({ cancelled: true }));
-    try {
-      const result = await streams.cancel(id);
-      settleOptimistic(streams, key, opId);
-      void notifyOptimisticRefresh(streams, key);
-      return result;
-    } catch (err) {
-      rollbackOptimistic(streams, key, opId);
-      throw err;
-    }
-  }, []);
-  return useContractMutation<StreamsClient, [StreamId]>(client, run, options);
+): StreamMutationResult<[StreamId, controlOptions?: StreamControlOptions]> {
+  const run = useCallback(
+    async (streams: StreamsClient, id: StreamId, controlOptions?: StreamControlOptions) => {
+      const key = String(id);
+      const opId = pushOptimistic(streams, key, () => ({ cancelled: true }));
+      try {
+        // `controlOptions.signal` aborts the wallet prompt, submission and poll.
+        const result = controlOptions
+          ? await streams.cancel(id, controlOptions)
+          : await streams.cancel(id);
+        settleOptimistic(streams, key, opId);
+        void notifyOptimisticRefresh(streams, key);
+        return result;
+      } catch (err) {
+        rollbackOptimistic(streams, key, opId);
+        throw err;
+      }
+    },
+    [],
+  );
+  return useContractMutation<StreamsClient, [StreamId, controlOptions?: StreamControlOptions]>(
+    client,
+    run,
+    options,
+  );
 }
 
 /** A stream total accepted by `reduce_stream`, in the token's smallest unit. */
