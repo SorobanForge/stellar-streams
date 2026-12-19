@@ -645,6 +645,33 @@ function httpStatus(error: unknown): number | undefined {
  * console.log(`${human} ${meta.symbol}`);
  * ```
  */
+export interface LatestLedger {
+  sequence: number;
+  closeTime: number | null;
+}
+
+export class TokenMetadataError extends Error {
+  readonly tokenId: string;
+  readonly field: 'decimals' | 'symbol';
+
+  constructor(tokenId: string, field: 'decimals' | 'symbol', message: string) {
+    super(message);
+    this.name = 'TokenMetadataError';
+    this.tokenId = tokenId;
+    this.field = field;
+  }
+}
+
+function toTokenMetadata(tokenId: string, rawDecimals: unknown, rawSymbol: unknown): TokenMetadata {
+  if (typeof rawDecimals !== 'number' || !Number.isInteger(rawDecimals) || rawDecimals < 0 || rawDecimals > 38) {
+    throw new TokenMetadataError(tokenId, 'decimals', `Token ${tokenId} returned no usable decimals.`);
+  }
+  if (typeof rawSymbol !== 'string' || rawSymbol.trim() === '') {
+    throw new TokenMetadataError(tokenId, 'symbol', `Token ${tokenId} returned no usable symbol.`);
+  }
+  return { contractId: tokenId, decimals: rawDecimals, symbol: rawSymbol };
+}
+
 export interface TokenMetadata {
   contractId: string;
   /** Decimal places of the smallest unit. Read from the token; never assume 7. */
