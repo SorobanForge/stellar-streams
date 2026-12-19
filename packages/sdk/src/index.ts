@@ -320,22 +320,26 @@ export class FailoverTransport implements StreamsTransport {
   }
 
   private async run<T>(call: (transport: StreamsTransport) => Promise<T>): Promise<T> {
-    let lastError: unknown;
+    const failures: RpcEndpointFailure[] = [];
     for (let attempt = 0; attempt < this.endpoints.length; attempt++) {
       const endpoint = this.endpoints[this.index]!;
       try {
         return await call(endpoint.transport);
       } catch (error) {
-        lastError = error;
-        if (!isTransportFailure(error) || this.endpoints.length === 1) throw error;
+        if (!isTransportFailure(error)) throw error;
+        failures.push({ url: endpoint.url, error });
+        if (this.endpoints.length === 1) break;
         const from = endpoint.url;
         this.index = (this.index + 1) % this.endpoints.length;
+        // Every host has now failed once: report them all together below
+        // instead of announcing a rotation back to the host that failed first.
+        if (failures.length === this.endpoints.length) break;
         const to = this.activeUrl;
         console.warn(`[stellar-streams] RPC ${from} failed; failing over to ${to}.`, error);
         this.onRotate?.({ from, to, error });
       }
     }
-    throw lastError;
+    throw transportError(failures);
   }
 
   getAccount(address: string): Promise<Account> {
@@ -367,6 +371,70 @@ export class FailoverTransport implements StreamsTransport {
   getEvents(request: SorobanRpc.Api.GetEventsRequest): Promise<SorobanRpc.Api.GetEventsResponse> {
     return this.run((transport) => transport.getEvents(request));
   }
+}
+
+/** One host's transport failure, as recorded by {@link FailoverTransport}. */
+export interface RpcEndpointFailure {
+  /** The RPC host the request was sent to. */
+  url: string;
+  /** The transport error that host produced. */
+  error: unknown;
+}
+
+/**
+ * Thrown when a Soroban RPC request fails at the transport level (a network
+ * error, a timeout, or a 5xx response) on every host it was sent to.
+ *
+ * The message names each host in the order it was tried, with the error it
+ * produced, so a log line says which endpoint failed:
+ * `connect ECONNREFUSED (https://a.example); then request timed out (https://b.example)`.
+ * The last host's error is kept as `cause`, and its HTTP status (if any) as
+ * `status`, so retry logic classifies it like the original error.
+ *
+ * A single host's {@link RpcTimeoutError} already names that host and is
+ * thrown unchanged rather than wrapped.
+ */
+export class RpcTransportError extends Error {
+  override readonly name = 'RpcTransportError';
+  /** HTTP status of the last host's failure, when it had one. */
+  readonly status?: number;
+
+  constructor(
+    /** Every host tried, in order, with the error each produced. Never empty. */
+    readonly failures: readonly RpcEndpointFailure[],
+  ) {
+    super(failures.map(describeEndpointFailure).join('; then '));
+    const last = failures.at(-1);
+    this.cause = last?.error;
+    const status = httpStatus(last?.error);
+    if (status !== undefined) this.status = status;
+  }
+
+  /** The host that produced the final failure. */
+  get url(): string {
+    return this.failures.at(-1)!.url;
+  }
+
+  /** Every host tried, in order. */
+  get urls(): string[] {
+    return this.failures.map((failure) => failure.url);
+  }
+}
+
+/** `<message> (<url>)`, without repeating a URL the message already names. */
+function describeEndpointFailure({ url, error }: RpcEndpointFailure): string {
+  const message = (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
+  return message.includes(url) ? message : `${message} (${url})`;
+}
+
+/** The error a {@link FailoverTransport} throws once every host has failed. */
+function transportError(failures: RpcEndpointFailure[]): unknown {
+  const [only] = failures;
+  // A lone timeout already says which host it was and how long it waited.
+  if (failures.length === 1 && only!.error instanceof RpcTimeoutError && only!.error.url) {
+    return only!.error;
+  }
+  return new RpcTransportError(failures);
 }
 
 /**
@@ -504,7 +572,7 @@ export class TimeoutTransport implements StreamsTransport {
  */
 function isTransportFailure(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  if (error instanceof RpcTimeoutError) return true;
+  if (error instanceof RpcTimeoutError || error instanceof RpcTransportError) return true;
   if (error.name === 'AbortError' || error.name === 'StreamsError') return false;
   const status = httpStatus(error);
   if (status !== undefined) return status >= 500 || status === 408 || status === 429;
@@ -1819,6 +1887,23 @@ export class StreamsClient extends SorobanClient {
     const seen = new Set<string>();
     let nextCursor = cursor ?? '';
     let page: SorobanRpc.Api.GetEventsResponse;
+    // Event ids already scanned, and the last one: a node that answers a cursor
+    // with a page it already sent would otherwise loop until the window ends.
+    const scanned = new Set<string>();
+    let lastScanned: string | undefined;
+    /** Drops events already scanned; `null` when the page has nothing new. */
+    const unscanned = (
+      events: SorobanRpc.Api.EventResponse[],
+    ): SorobanRpc.Api.EventResponse[] | null => {
+      const fresh = events.filter((event) => !event.id || !scanned.has(event.id));
+      if (events.length > 0 && fresh.length === 0) return null;
+      for (const event of fresh) {
+        if (!event.id) continue;
+        scanned.add(event.id);
+        lastScanned = event.id;
+      }
+      return fresh;
+    };
 
     if (cursor !== undefined) {
       // Soroban RPC rejects a getEvents request that mixes a cursor with a
@@ -1850,7 +1935,13 @@ export class StreamsClient extends SorobanClient {
         // A cursor scan takes each page whole: returning a mid-page cursor
         // would re-fetch the same events forever. The window may overshoot by
         // at most one page, and the returned cursor always makes progress.
-        for (const event of page.events) {
+        const fresh = unscanned(page.events);
+        if (fresh === null) {
+          // A repeated page: stop, and resume after the last event scanned.
+          if (lastScanned) nextCursor = lastScanned;
+          break;
+        }
+        for (const event of fresh) {
           if (event.id) nextCursor = event.id;
           collectStreamId(event, address, undefined, ids, seen);
         }
@@ -1867,7 +1958,13 @@ export class StreamsClient extends SorobanClient {
       }
 
       let reachedEnd = false;
-      for (const event of page.events) {
+      const fresh = unscanned(page.events);
+      if (fresh === null) {
+        // A repeated page: stop, and resume after the last event scanned.
+        if (lastScanned) nextCursor = lastScanned;
+        break;
+      }
+      for (const event of fresh) {
         if (endLedger !== undefined && event.ledger > endLedger) {
           reachedEnd = true;
           break;
@@ -1917,6 +2014,24 @@ export class StreamsClient extends SorobanClient {
    * const amount = parseTokenAmount('100', decimals).toString();       // '1000000000'
    * ```
    */
+  /**
+   * Forgets cached token metadata, so the next {@link getTokenMetadata} call
+   * reads the token contract again. Metadata of a deployed token does not
+   * change, so this is only needed after a redeploy on a local network or in
+   * tests.
+   *
+   * @param tokenId - Token contract id to forget. Omit it to forget every token.
+   * @example
+   * ```typescript
+   * client.clearTokenMetadataCache(token); // one token
+   * client.clearTokenMetadataCache(); // all of them
+   * ```
+   */
+  clearTokenMetadataCache(tokenId?: string): void {
+    if (tokenId === undefined) this.tokens.clear();
+    else this.tokens.delete(tokenId);
+  }
+
   async getTokenMetadata(tokenId: string): Promise<TokenMetadata> {
     assertTokenId(tokenId);
     let pending = this.tokens.get(tokenId);
