@@ -11,10 +11,10 @@
 
 use soroban_sdk::{
     contract, contractimpl, contracttype,
-    testutils::{Address as _, Ledger},
+    testutils::{Address as _, Events as _, Ledger},
     token,
-    xdr::{ScErrorCode, ScErrorType},
-    Address, Env, Error, MuxedAddress, String, Symbol, Val, Vec,
+    xdr::{self, ScErrorCode, ScErrorType},
+    Address, Env, Error, MuxedAddress, String, Symbol, TryFromVal, TryIntoVal, Val, Vec,
 };
 
 /// Registers a new random account.
@@ -189,4 +189,42 @@ impl<'a> HostileToken<'a> {
     pub fn last_reentry(&self) -> Option<ReentryOutcome> {
         self.client.last_reentry()
     }
+}
+
+/// Every event emitted by `contract` whose first two topics are the symbols
+/// `namespace` and `action`, in emission order.
+///
+/// The contracts tag their events with a `(namespace, action, ...)` topic
+/// triple; this helper is the one place the test suites decode that pair
+/// instead of each crate carrying its own loop.
+pub fn events_with_topics(
+    env: &Env,
+    contract: &Address,
+    namespace: &str,
+    action: &str,
+) -> std::vec::Vec<xdr::ContractEvent> {
+    let events = env.events().all().filter_by_contract(contract);
+    let expected_namespace = Symbol::new(env, namespace);
+    let expected_action = Symbol::new(env, action);
+    let mut matched = std::vec::Vec::new();
+    for event in events.events() {
+        let xdr::ContractEventBody::V0(body) = &event.body;
+        let decoded: Result<Vec<Val>, _> = body.topics.try_into_val(env);
+        let Ok(topics) = decoded else {
+            continue;
+        };
+        if topics.len() < 2 {
+            continue;
+        }
+        let namespace_topic: Option<Symbol> =
+            topics.get(0).and_then(|value| Symbol::try_from_val(env, &value).ok());
+        let action_topic: Option<Symbol> =
+            topics.get(1).and_then(|value| Symbol::try_from_val(env, &value).ok());
+        if namespace_topic == Some(expected_namespace.clone())
+            && action_topic == Some(expected_action.clone())
+        {
+            matched.push(event.clone());
+        }
+    }
+    matched
 }
