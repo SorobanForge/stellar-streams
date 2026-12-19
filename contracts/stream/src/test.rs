@@ -2691,3 +2691,55 @@ fn test_close_stream_success_and_double_close() {
     // Double close returns StreamNotFound.
     assert_eq!(client.try_close_stream(&id), Err(Ok(StreamError::StreamNotFound)));
 }
+
+/// Documented numeric codes for every `StreamError` variant, in enum order.
+const STREAM_ERROR_TABLE: &[(u32, StreamError)] = &[
+    (1, StreamError::InvalidAmount),
+    (2, StreamError::InvalidTimeRange),
+    (3, StreamError::InvalidCliff),
+    (4, StreamError::StreamNotFound),
+    (5, StreamError::NothingToWithdraw),
+    (6, StreamError::Unauthorized),
+    (7, StreamError::InvalidFee),
+    (8, StreamError::AlreadyCancelled),
+    (9, StreamError::AlreadyInitialized),
+    (10, StreamError::TreasuryNotSet),
+    (11, StreamError::MetadataTooLong),
+    (12, StreamError::InvalidStartTime),
+    (13, StreamError::EmptyBatch),
+    (14, StreamError::BatchTooLarge),
+    (15, StreamError::BatchOverflow),
+    (16, StreamError::StreamPaused),
+    (17, StreamError::NotPaused),
+    (18, StreamError::StreamCompleted),
+    (19, StreamError::AmountOverflow),
+    (20, StreamError::ReductionBelowVested),
+    (21, StreamError::InvalidReduction),
+    (22, StreamError::SameRecipient),
+    (23, StreamError::PauseWindowExceeded),
+    (24, StreamError::InvalidStateTransition),
+];
+
+#[test]
+fn test_stream_error_codes_match_documented_table() {
+    for (code, variant) in STREAM_ERROR_TABLE {
+        assert_eq!(*variant as u32, *code, "{variant:?} changed its code");
+        assert_eq!(
+            soroban_sdk::Error::from(*variant),
+            soroban_sdk::Error::from_contract_error(*code)
+        );
+        assert_eq!(
+            StreamError::try_from(soroban_sdk::Error::from_contract_error(*code)),
+            Ok(*variant),
+            "code {code} no longer decodes to {variant:?}"
+        );
+    }
+
+    // Appending a variant without adding it to the table makes the next code
+    // decode successfully, which fails here.
+    let next = STREAM_ERROR_TABLE.iter().map(|(code, _)| *code).max().unwrap() + 1;
+    assert!(
+        StreamError::try_from(soroban_sdk::Error::from_contract_error(next)).is_err(),
+        "code {next} decodes: add the new variant to STREAM_ERROR_TABLE and the docs"
+    );
+}

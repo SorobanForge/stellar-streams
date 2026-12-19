@@ -1100,6 +1100,57 @@ fn test_rejected_set_milestones_emits_no_event() {
     assert_eq!(env.events().all().filter_by_contract(&client.address).events().len(), 0);
 }
 
+/// Documented numeric codes for every `EscrowError` variant. Code 2 is
+/// retired (formerly `EscrowAlreadyExists`) and stays unused.
+const ESCROW_ERROR_TABLE: &[(u32, EscrowError)] = &[
+    (1, EscrowError::EscrowNotFound),
+    (3, EscrowError::InvalidAmount),
+    (4, EscrowError::UnauthorizedOperation),
+    (5, EscrowError::InvalidStateTransition),
+    (6, EscrowError::DeadlineNotReached),
+    (7, EscrowError::DeadlineExpired),
+    (8, EscrowError::AlreadyFinalized),
+    (9, EscrowError::InvalidDeadline),
+    (10, EscrowError::MilestoneScheduleNotFound),
+    (11, EscrowError::MilestoneIndexOutOfRange),
+    (12, EscrowError::MilestoneAlreadyReleased),
+    (13, EscrowError::MilestoneScheduleInvalid),
+    (14, EscrowError::InvalidArbiter),
+];
+
+#[test]
+fn test_escrow_error_codes_match_documented_table() {
+    for (code, variant) in ESCROW_ERROR_TABLE {
+        assert_eq!(*variant as u32, *code, "{variant:?} changed its code");
+        assert_eq!(
+            soroban_sdk::Error::from(*variant),
+            soroban_sdk::Error::from_contract_error(*code)
+        );
+        assert_eq!(
+            EscrowError::try_from(soroban_sdk::Error::from_contract_error(*code)),
+            Ok(*variant),
+            "code {code} no longer decodes to {variant:?}"
+        );
+    }
+
+    // Code 2 is retired and must stay unused so every other code is stable.
+    assert!(
+        ESCROW_ERROR_TABLE.iter().all(|(code, _)| *code != 2),
+        "retired escrow code 2 must not be assigned"
+    );
+    assert!(
+        EscrowError::try_from(soroban_sdk::Error::from_contract_error(2)).is_err(),
+        "retired escrow code 2 must not decode to a variant"
+    );
+
+    // Appending a variant without adding it to the table makes the next code
+    // decode successfully, which fails here.
+    let next = ESCROW_ERROR_TABLE.iter().map(|(code, _)| *code).max().unwrap() + 1;
+    assert!(
+        EscrowError::try_from(soroban_sdk::Error::from_contract_error(next)).is_err(),
+        "code {next} decodes: add the new variant to ESCROW_ERROR_TABLE and the docs"
+    );
+}
 #[test]
 fn test_finalized_by_tracks_release_refund_and_cancel() {
     let env = Env::default();

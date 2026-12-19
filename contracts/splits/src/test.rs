@@ -578,3 +578,41 @@ fn test_version_matches_shared_constant() {
     let client = register(&env);
     assert_eq!(client.version(), CONTRACT_VERSION);
 }
+
+/// Documented numeric codes for every `SplitError` variant, in enum order.
+const SPLIT_ERROR_TABLE: &[(u32, SplitError)] = &[
+    (1, SplitError::EmptyRecipients),
+    (2, SplitError::LengthMismatch),
+    (3, SplitError::InvalidShares),
+    (4, SplitError::InvalidAmount),
+    (5, SplitError::DuplicateRecipient),
+    (6, SplitError::SplitNotFound),
+    (7, SplitError::Unauthorized),
+    (8, SplitError::ShareOverflow),
+    (9, SplitError::RecipientIndexOutOfBounds),
+    (10, SplitError::InvalidStateTransition),
+];
+
+#[test]
+fn test_split_error_codes_match_documented_table() {
+    for (code, variant) in SPLIT_ERROR_TABLE {
+        assert_eq!(*variant as u32, *code, "{variant:?} changed its code");
+        assert_eq!(
+            soroban_sdk::Error::from(*variant),
+            soroban_sdk::Error::from_contract_error(*code)
+        );
+        assert_eq!(
+            SplitError::try_from(soroban_sdk::Error::from_contract_error(*code)),
+            Ok(*variant),
+            "code {code} no longer decodes to {variant:?}"
+        );
+    }
+
+    // Appending a variant without adding it to the table makes the next code
+    // decode successfully, which fails here.
+    let next = SPLIT_ERROR_TABLE.iter().map(|(code, _)| *code).max().unwrap() + 1;
+    assert!(
+        SplitError::try_from(soroban_sdk::Error::from_contract_error(next)).is_err(),
+        "code {next} decodes: add the new variant to SPLIT_ERROR_TABLE and the docs"
+    );
+}
