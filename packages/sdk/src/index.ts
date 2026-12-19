@@ -50,11 +50,17 @@ export interface WriteOptions {
   /** Aborts the wallet prompt, the submission, and the confirmation poll for this call. */
   signal?: AbortSignal;
   /**
-   * Base fee for the transaction in stroops, as a decimal integer string.
-   * Overrides the client's default write fee. Resource fees discovered by the
-   * simulation are still added on top by Soroban assembly.
+   * Base fee for the transaction in stroops. Overrides the client's default
+   * write fee. Resource fees discovered by the simulation are still added on
+   * top by Soroban assembly.
+   *
+   * Pass a decimal integer string (`'1500'`) or a number (`1500`). A number
+   * must be a safe integer (at most `Number.MAX_SAFE_INTEGER`), so a value
+   * that was already rounded is rejected rather than sent. Either form must be
+   * a positive whole number, and is checked before any network call. The
+   * protocol caps a transaction's total fee at a uint32 (4294967295).
    */
-  fee?: string;
+  fee?: string | number;
   /**
    * Ceiling for this call's base fee, in stroops. Together with the client's
    * `maxFee` option, the stricter (lower) value wins. A call whose fee would
@@ -2649,8 +2655,19 @@ function configuredRpcUrls(options: StreamsClientOptions): string[] {
 }
 
 /** Validates a caller-supplied base fee and normalises it to a decimal string. */
-function validateFee(fee: string): string {
-  if (!/^\d+$/.test(fee)) {
+function validateFee(fee: string | number): string {
+  if (typeof fee === 'number') {
+    // Above 2^53 a number may already have been rounded by the time it gets
+    // here, so only exact (safe) integers are trusted.
+    if (!Number.isSafeInteger(fee) || fee <= 0) {
+      throw new Error(
+        `Invalid fee: ${fee}. A number fee must be a whole number of stroops between 1 and ` +
+          `${Number.MAX_SAFE_INTEGER}; pass a decimal string for larger amounts.`,
+      );
+    }
+    return String(fee);
+  }
+  if (typeof fee !== 'string' || !/^\d+$/.test(fee)) {
     throw new Error(`Invalid fee: ${fee}. Expected a decimal integer string of stroops.`);
   }
   const value = BigInt(fee);
@@ -2905,8 +2922,7 @@ function describeTransactionResult(result: xdr.TransactionResult | undefined): s
     const op = opResults[0];
     if (op && op.type === 'opInner') {
       const tr = op.tr;
-      const opCode =
-        tr.type === 'invokeHostFunction' ? tr.invokeHostFunctionResult.type : tr.type;
+      const opCode = tr.type === 'invokeHostFunction' ? tr.invokeHostFunctionResult.type : tr.type;
       return opCode ? `${code} (${opCode})` : code;
     }
     return code;

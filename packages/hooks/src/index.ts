@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { StreamsClient } from '@stellar-starter-kit/sdk';
-import type { CreateStreamParams, Stream } from '@stellar-starter-kit/types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { StreamsClient, WriteOptions } from '@stellar-starter-kit/sdk';
+import type { CreateStreamParams, Stream, StreamStatus } from '@stellar-starter-kit/types';
+import { getStreamStatus } from '@stellar-starter-kit/types';
 import { dedupeRequest } from './request-cache.js';
 import { useContractMutation, type MutationOptions, type MutationResult } from './mutation.js';
 import {
@@ -307,7 +308,34 @@ export interface StreamControlOptions {
   signal?: AbortSignal;
 }
 
-export type WithdrawStreamResult = StreamMutationResult<[StreamId, amount?: WithdrawAmount]>;
+/**
+ * Per-call write options for a withdrawal: abort signal, fee and fee ceiling.
+ * `simulateOnly` is left out, since a hook call always submits.
+ */
+export type StreamWriteOptions = Omit<WriteOptions, 'simulateOnly'>;
+
+/** Arguments of {@link useWithdrawStream}'s `mutate`. */
+export type WithdrawStreamArgs = [
+  id: StreamId,
+  amount?: WithdrawAmount,
+  writeOptions?: StreamWriteOptions,
+];
+
+/** What a confirmed withdrawal leaves behind. */
+export interface WithdrawStreamOutcome {
+  /** Hash of the confirmed transaction. */
+  hash: string;
+  /**
+   * The amount passed to `mutate`, in the token's smallest unit, or `null` when
+   * none was passed (the contract then withdrew whatever had vested).
+   */
+  amount: bigint | null;
+}
+
+export interface WithdrawStreamResult extends StreamMutationResult<WithdrawStreamArgs> {
+  /** The last confirmed withdrawal, or `null` before one succeeds (and after `reset`). */
+  result: WithdrawStreamOutcome | null;
+}
 
 /**
  * Withdraws the vested balance of a stream to its recipient.
@@ -323,38 +351,57 @@ export function useWithdrawStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
 ): WithdrawStreamResult {
-  const run = useCallback(async (streams: StreamsClient, id: StreamId, amount?: WithdrawAmount) => {
-    const key = String(id);
-    let opId: number | null = null;
-    if (amount !== undefined) {
-      try {
-        const delta = BigInt(amount);
+  // The amount of the call in flight (or last confirmed), kept for `result`.
+  const [withdrawing, setWithdrawing] = useState<bigint | null>(null);
+  const run = useCallback(
+    async (
+      streams: StreamsClient,
+      id: StreamId,
+      amount?: WithdrawAmount,
+      writeOptions?: StreamWriteOptions,
+    ) => {
+      const key = String(id);
+      let opId: number | null = null;
+      let delta: bigint | null = null;
+      if (amount !== undefined) {
+        try {
+          delta = BigInt(amount);
+        } catch {
+          // An unparseable amount only skips the optimistic update, not the write.
+          delta = null;
+        }
+      }
+      setWithdrawing(delta);
+      if (delta !== null) {
+        const added = delta;
         opId = pushOptimistic(streams, key, (stream) => ({
-          withdrawn: (BigInt(stream.withdrawn) + delta).toString(),
+          withdrawn: (BigInt(stream.withdrawn) + added).toString(),
         }));
-      } catch {
-        // An unparseable amount only skips the optimistic update, not the write.
-        opId = null;
       }
-    }
 
-    try {
-      const result = await streams.withdraw(id);
-      if (opId !== null) {
-        settleOptimistic(streams, key, opId);
-        void notifyOptimisticRefresh(streams, key);
+      try {
+        const result = writeOptions
+          ? await streams.withdraw(id, writeOptions)
+          : await streams.withdraw(id);
+        if (opId !== null) {
+          settleOptimistic(streams, key, opId);
+          void notifyOptimisticRefresh(streams, key);
+        }
+        return result;
+      } catch (err) {
+        if (opId !== null) rollbackOptimistic(streams, key, opId);
+        throw err;
       }
-      return result;
-    } catch (err) {
-      if (opId !== null) rollbackOptimistic(streams, key, opId);
-      throw err;
-    }
-  }, []);
-  return useContractMutation<StreamsClient, [StreamId, amount?: WithdrawAmount]>(
-    client,
-    run,
-    options,
+    },
+    [],
   );
+  const mutation = useContractMutation<StreamsClient, WithdrawStreamArgs>(client, run, options);
+  const { hash, status } = mutation;
+  const result = useMemo(
+    () => (status === 'success' && hash !== null ? { hash, amount: withdrawing } : null),
+    [hash, status, withdrawing],
+  );
+  return { ...mutation, result };
 }
 
 /**
@@ -631,10 +678,29 @@ type StreamsLister = {
  * address or client changes, so a stale response can never overwrite newer
  * state.
  */
+/** Options for {@link useStreams}. */
+export interface UseStreamsOptions {
+  /**
+   * Return only streams in this status (`'scheduled'`, `'streaming'`,
+   * `'completed'` or `'cancelled'`), as `getStreamStatus` derives it from the
+   * normalized stream. Omit it for every stream.
+   */
+  status?: StreamStatus;
+  /**
+   * The clock the status is judged by, in Unix seconds. Defaults to now; pass
+   * one to keep a filtered list stable in tests or snapshots.
+   */
+  now?: () => number;
+}
+
+const nowInSeconds = () => Math.floor(Date.now() / 1000);
+
 export function useStreams(
   client: StreamsClient | null,
   address: string | null | undefined,
+  options: UseStreamsOptions = {},
 ): UseStreamsResult {
+  const { status, now = nowInSeconds } = options;
   const [streams, setStreams] = useState<Stream[]>([]);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [hasMore, setHasMore] = useState<boolean>(false);
@@ -746,5 +812,16 @@ export function useStreams(
     };
   }, [refresh]);
 
-  return { streams, loading, loadingMore, hasMore, cursor, error, refresh, loadMore };
+  // The filter applies to what is shown only. Paging (cursor, hasMore,
+  // loadMore) follows the unfiltered pages, so a page with no stream in the
+  // status still leads on to the next one.
+  const shown = useMemo(
+    () =>
+      status === undefined
+        ? streams
+        : streams.filter((stream) => getStreamStatus(stream, now()) === status),
+    [streams, status, now],
+  );
+
+  return { streams: shown, loading, loadingMore, hasMore, cursor, error, refresh, loadMore };
 }
