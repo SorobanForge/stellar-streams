@@ -662,9 +662,22 @@ export class TokenMetadataError extends Error {
   }
 }
 
-function toTokenMetadata(tokenId: string, rawDecimals: unknown, rawSymbol: unknown): TokenMetadata {
-  if (typeof rawDecimals !== 'number' || !Number.isInteger(rawDecimals) || rawDecimals < 0 || rawDecimals > 38) {
-    throw new TokenMetadataError(tokenId, 'decimals', `Token ${tokenId} returned no usable decimals.`);
+function toTokenMetadata(
+  tokenId: string,
+  rawDecimals: unknown,
+  rawSymbol: unknown,
+): TokenMetadata {
+  if (
+    typeof rawDecimals !== 'number' ||
+    !Number.isInteger(rawDecimals) ||
+    rawDecimals < 0 ||
+    rawDecimals > 38
+  ) {
+    throw new TokenMetadataError(
+      tokenId,
+      'decimals',
+      `Token ${tokenId} returned no usable decimals.`,
+    );
   }
   if (typeof rawSymbol !== 'string' || rawSymbol.trim() === '') {
     throw new TokenMetadataError(tokenId, 'symbol', `Token ${tokenId} returned no usable symbol.`);
