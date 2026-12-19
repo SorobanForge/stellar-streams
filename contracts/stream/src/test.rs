@@ -9,7 +9,7 @@ use soroban_sdk::{
 
 #[path = "../../test-support/test_support.rs"]
 mod support;
-use support::{account, advance_time, empty_string, TestToken};
+use support::{account, advance_time, empty_string, events_with_topics, TestToken};
 
 fn register(env: &Env) -> StreamContractClient<'_> {
     StreamContractClient::new(env, &env.register(StreamContract, ()))
@@ -2134,9 +2134,9 @@ fn test_set_metadata_updates_fields_and_emits_event() {
     client.set_metadata(&id, &sender, &label, &reference);
 
     // Checked first: the event log only holds the most recent invocation's
-    // events.
+    // events. The shared helper selects the event by its topic pair.
     assert_eq!(
-        env.events().all().filter_by_contract(&client.address),
+        events_with_topics(&env, &client.address, "stream", "metadata"),
         [StreamMetadataUpdated {
             id,
             sender: sender.clone(),
