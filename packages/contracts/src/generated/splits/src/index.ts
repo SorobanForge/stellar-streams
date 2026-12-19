@@ -123,6 +123,17 @@ export interface Client {
   recipient_share: ({split_id, index, amount}: {split_id: u64, index: u32, amount: i128}, options?: MethodOptions) => Promise<AssembledTransaction<Result<i128>>>
 
   /**
+   * Construct and simulate a get_recipient_shares transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Return the configured share weights of `split_id`, in recipient order.
+   * 
+   * Unlike [`SplitsContract::recipient_share`], which previews a payout
+   * amount, this view exposes the stored weights that line up with
+   * `recipients` in [`SplitsContract::get_split`]. An unknown split returns
+   * `None`.
+   */
+  get_recipient_shares: ({split_id}: {split_id: u64}, options?: MethodOptions) => Promise<AssembledTransaction<Option<Array<u32>>>>
+
+  /**
    * Construct and simulate a preview_distribution transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    * Return the amount every recipient would receive for a hypothetical
    * distribution, in the same order as `recipients`.
@@ -164,6 +175,7 @@ export class Client extends ContractClient {
         "AAAAAAAAAC9UaGUgaWQgdGhhdCB3aWxsIGJlIGFzc2lnbmVkIHRvIHRoZSBuZXh0IHNwbGl0LgAAAAANbmV4dF9zcGxpdF9pZAAAAAAAAAAAAAABAAAABg==",
         "AAAAAAAAAaVSZXBsYWNlIGEgc3BsaXQncyByZWNpcGllbnRzIGFuZCBzaGFyZXMgYmVmb3JlIGl0IGhhcyBiZWVuIGRpc3RyaWJ1dGVkLgoKT25seSB0aGUgY3JlYXRvciBtYXkgY2FsbCB0aGlzLCBhbmQgb25seSB3aGlsZSBubyBkaXN0cmlidXRpb24gaGFzCmhhcHBlbmVkIHlldDogb25jZSBmdW5kcyBoYXZlIGJlZW4gcGFpZCBvdXQgdGhlIGNvbmZpZ3VyYXRpb24gaXMgZnJvemVuLApzbyBhIGxhdGVyIGNoYW5nZSBjYW4gbmV2ZXIgcmV3cml0ZSBoaXN0b3J5LiBUaGUgdmVjdG9ycyBhcmUgdmFsaWRhdGVkCmV4YWN0bHkgbGlrZSBbYFNwbGl0c0NvbnRyYWN0OjpjcmVhdGVfc3BsaXRgXSdzIChub24tZW1wdHksIHNhbWUgbGVuZ3RoLApwb3NpdGl2ZSBzaGFyZXMsIG5vIGR1cGxpY2F0ZSByZWNpcGllbnQsIG5vIHNoYXJlLXN1bSBvdmVyZmxvdykuAAAAAAAADXVwZGF0ZV9zaGFyZXMAAAAAAAAEAAAAAAAAAAhzcGxpdF9pZAAAAAYAAAAAAAAAB2NyZWF0b3IAAAAAEwAAAAAAAAAKcmVjaXBpZW50cwAAAAAD6gAAABMAAAAAAAAABnNoYXJlcwAAAAAD6gAAAAQAAAABAAAD6QAAAAIAAAfQAAAAClNwbGl0RXJyb3IAAA==",
         "AAAAAAAAAJNSZXR1cm4gdGhlIGFtb3VudCBhIHJlY2lwaWVudCB3b3VsZCByZWNlaXZlIGZvciBhIGh5cG90aGV0aWNhbCBkaXN0cmlidXRpb24uClRoZSBmaW5hbCByZWNpcGllbnQgZ2V0cyB0aGUgcmVtYWluZGVyLCBtYXRjaGluZyBgZGlzdHJpYnV0ZWAgZXhhY3RseS4AAAAAD3JlY2lwaWVudF9zaGFyZQAAAAADAAAAAAAAAAhzcGxpdF9pZAAAAAYAAAAAAAAABWluZGV4AAAAAAAABAAAAAAAAAAGYW1vdW50AAAAAAALAAAAAQAAA+kAAAALAAAH0AAAAApTcGxpdEVycm9yAAA=",
+        "AAAAAAAAARpSZXR1cm4gdGhlIGNvbmZpZ3VyZWQgc2hhcmUgd2VpZ2h0cyBvZiBgc3BsaXRfaWRgLCBpbiByZWNpcGllbnQgb3JkZXIuCgpVbmxpa2UgW2BTcGxpdHNDb250cmFjdDo6cmVjaXBpZW50X3NoYXJlYF0sIHdoaWNoIHByZXZpZXdzIGEgcGF5b3V0CmFtb3VudCwgdGhpcyB2aWV3IGV4cG9zZXMgdGhlIHN0b3JlZCB3ZWlnaHRzIHRoYXQgbGluZSB1cCB3aXRoCmByZWNpcGllbnRzYCBpbiBbYFNwbGl0c0NvbnRyYWN0OjpnZXRfc3BsaXRgXS4gQW4gdW5rbm93biBzcGxpdCByZXR1cm5zCmBOb25lYC4AAAAAABRnZXRfcmVjaXBpZW50X3NoYXJlcwAAAAEAAAAAAAAACHNwbGl0X2lkAAAABgAAAAEAAAPoAAAD6gAAAAQ=",
         "AAAAAAAAAXlSZXR1cm4gdGhlIGFtb3VudCBldmVyeSByZWNpcGllbnQgd291bGQgcmVjZWl2ZSBmb3IgYSBoeXBvdGhldGljYWwKZGlzdHJpYnV0aW9uLCBpbiB0aGUgc2FtZSBvcmRlciBhcyBgcmVjaXBpZW50c2AuCgpUaGUgYWxsb2NhdGlvbiBpcyBjb21wdXRlZCBieSB0aGUgc2FtZSBydWxlIGBkaXN0cmlidXRlYCB1c2VzIOKAlCBpbnRlZ2VyCnNoYXJlcyBwbHVzIHRoZSByb3VuZGluZyBkdXN0IGFzc2lnbmVkIHRvIHRoZSBmaW5hbCByZWNpcGllbnQg4oCUIHNvIHRoZQpyZXR1cm5lZCB2ZWN0b3Igc3VtcyB0byBleGFjdGx5IGBhbW91bnRgIGFuZCBtYXRjaGVzIHRoZSB0cmFuc2ZlcnMgYSByZWFsCmRpc3RyaWJ1dGlvbiBvZiB0aGF0IGFtb3VudCB3b3VsZCBtYWtlLgAAAAAAABRwcmV2aWV3X2Rpc3RyaWJ1dGlvbgAAAAIAAAAAAAAACHNwbGl0X2lkAAAABgAAAAAAAAAGYW1vdW50AAAAAAALAAAAAQAAA+kAAAPqAAAACwAAB9AAAAAKU3BsaXRFcnJvcgAA" ]),
       options
     )
@@ -176,6 +188,7 @@ export class Client extends ContractClient {
         next_split_id: this.txFromJSON<u64>,
         update_shares: this.txFromJSON<Result<void>>,
         recipient_share: this.txFromJSON<Result<i128>>,
+        get_recipient_shares: this.txFromJSON<Option<Array<u32>>>,
         preview_distribution: this.txFromJSON<Result<Array<i128>>>
   }
 }
