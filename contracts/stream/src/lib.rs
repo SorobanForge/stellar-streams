@@ -923,6 +923,33 @@ impl StreamContract {
         Ok((vested - stream.withdrawn).max(0))
     }
 
+    /// Claim currently withdrawable amounts for multiple streams in one call.
+    ///
+    /// Returns one entry per requested id, in request order: `Some(claimable)`
+    /// for a known stream and `None` for an unknown id. A stream that is inside
+    /// an active pause reports `Some(0)` instead of failing the whole batch.
+    pub fn claimable_batch(env: Env, ids: Vec<u64>) -> Vec<Option<i128>> {
+        let now = env.ledger().timestamp();
+        let mut results = Vec::new(&env);
+        for id in ids.iter() {
+            let key = DataKey::Stream(id);
+            let stream: Option<Stream> = env.storage().persistent().get(&key);
+            let entry = match stream {
+                Some(stream) => {
+                    if is_actively_paused(&stream, now) {
+                        Some(0)
+                    } else {
+                        let vested = vested_amount(&stream, now);
+                        Some((vested - stream.withdrawn).max(0))
+                    }
+                }
+                None => None,
+            };
+            results.push_back(entry);
+        }
+        results
+    }
+
     /// View the total amount vested so far (withdrawn + claimable).
     pub fn vested(env: Env, stream_id: u64) -> Result<i128, StreamError> {
         let stream: Stream = env

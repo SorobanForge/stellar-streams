@@ -1050,8 +1050,19 @@ fn test_top_up_rejects_cancelled_stream() {
     advance_time(&env, 300);
     client.cancel(&id);
 
+    let stream_before = client.get_stream(&id).unwrap();
+    let sender_before = token.balance(&sender);
+    let contract_before = token.balance(&client.address);
+    assert_eq!(sender_before, 700);
+
     assert_eq!(client.try_top_up(&id, &500), Err(Ok(StreamError::AlreadyCancelled)));
-    assert_eq!(token.balance(&sender), 700);
+
+    // The rejected top-up moved no tokens and left the cancelled stream untouched.
+    assert_eq!(token.balance(&sender), sender_before);
+    assert_eq!(token.balance(&client.address), contract_before);
+    let stream_after = client.get_stream(&id).unwrap();
+    assert_eq!(stream_after.total_amount, stream_before.total_amount);
+    assert_eq!(stream_after.end_time, stream_before.end_time);
 }
 
 #[test]
@@ -1064,7 +1075,37 @@ fn test_top_up_rejects_completed_stream() {
     let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
     advance_time(&env, 1000);
 
+    let stream_before = client.get_stream(&id).unwrap();
+    let sender_before = token.balance(&sender);
+    let contract_before = token.balance(&client.address);
+
     assert_eq!(client.try_top_up(&id, &500), Err(Ok(StreamError::StreamCompleted)));
+
+    // The rejected top-up moved no tokens and left the completed stream untouched.
+    assert_eq!(token.balance(&sender), sender_before);
+    assert_eq!(token.balance(&client.address), contract_before);
+    let stream_after = client.get_stream(&id).unwrap();
+    assert_eq!(stream_after.total_amount, stream_before.total_amount);
+    assert_eq!(stream_after.end_time, stream_before.end_time);
+}
+
+#[test]
+fn test_top_up_succeeds_after_start_before_end() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 2000);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 500);
+
+    assert_eq!(client.try_top_up(&id, &500), Ok(Ok(())));
+
+    let stream = client.get_stream(&id).unwrap();
+    assert_eq!(stream.total_amount, 1500);
+    assert_eq!(stream.end_time, 1500);
+    assert_eq!(token.balance(&sender), 500);
+    assert_eq!(token.balance(&client.address), 1500);
 }
 
 #[test]
@@ -2579,6 +2620,56 @@ fn test_get_streams_bumps_persistent_ttl() {
     // Past the original expiry, entry is still alive because get_streams bumped its TTL.
     env.ledger().with_mut(|l| l.sequence_number = 650_000);
     assert!(client.get_stream(&id).is_some());
+}
+
+// ==================== Issue #526: claimable_batch tests ====================
+
+#[test]
+fn test_claimable_batch_mixed_and_empty() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 3000);
+
+    let id1 = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let id2 = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 250);
+    let id3 = create(&env, &client, &sender, &recipient, &token.id, 1000, 250, 1250, 250);
+    advance_time(&env, 250);
+
+    // Empty vector returns an empty vector.
+    let empty_ids: Vec<u64> = Vec::new(&env);
+    assert_eq!(client.claimable_batch(&empty_ids).len(), 0);
+
+    // Mixed batch: known, missing, known in custom order.
+    let mixed_ids: Vec<u64> = Vec::from_array(&env, [id2, 9999, id1, id3, 8888]);
+    let results = client.claimable_batch(&mixed_ids);
+    assert_eq!(results.len(), 5);
+    assert_eq!(results.get(0).unwrap(), Some(500));
+    assert_eq!(results.get(1).unwrap(), None);
+    assert_eq!(results.get(2).unwrap(), Some(500));
+    assert_eq!(results.get(3).unwrap(), Some(250));
+    assert_eq!(results.get(4).unwrap(), None);
+}
+
+#[test]
+fn test_claimable_batch_paused_stream_returns_zero() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 2000);
+
+    let paused = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let running = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 200);
+    client.pause(&paused);
+    advance_time(&env, 300);
+
+    let ids = Vec::from_array(&env, [paused, running, 404]);
+    let results = client.claimable_batch(&ids);
+    assert_eq!(results.get(0).unwrap(), Some(0));
+    assert_eq!(results.get(1).unwrap(), Some(500));
+    assert_eq!(results.get(2).unwrap(), None);
 }
 
 // ==================== Issue #298: close_stream tests ====================
