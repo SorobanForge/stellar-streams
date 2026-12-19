@@ -12,6 +12,7 @@ import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 import { vi } from 'vitest';
 import {
   EscrowClient,
+  SplitsClient,
   StreamsClient,
   type StreamsClientOptions,
   type StreamsTransport,
@@ -159,6 +160,10 @@ export function makeEscrowClient(overrides: Partial<StreamsClientOptions> = {}):
   return new EscrowClient(clientOptions(overrides));
 }
 
+export function makeSplitsClient(overrides: Partial<StreamsClientOptions> = {}): SplitsClient {
+  return new SplitsClient(clientOptions(overrides));
+}
+
 /** A successful simulation whose return value is `retval`. */
 export function simulationSuccess(retval: xdr.ScVal, overrides: Record<string, unknown> = {}) {
   return {
@@ -236,6 +241,52 @@ export function streamScVal(overrides: Partial<Record<string, unknown>> = {}): x
       withdrawn: ['symbol', 'i128'],
     },
   });
+}
+
+/** Encodes a `Split` struct the way the contract's `get_split` returns it. */
+export function splitScVal(overrides: Partial<Record<string, unknown>> = {}): xdr.ScVal {
+  const value = {
+    creator: PUBLIC_KEY,
+    distributed: false,
+    id: 1n,
+    recipients: [PUBLIC_KEY],
+    shares: [100],
+    total_shares: 100,
+    ...overrides,
+  } as {
+    creator: string;
+    distributed: boolean;
+    id: bigint;
+    recipients: string[];
+    shares: number[];
+    total_shares: number;
+  };
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('creator'),
+      val: new Address(value.creator).toScVal(),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('distributed'),
+      val: xdr.ScVal.scvBool(value.distributed),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('id'),
+      val: nativeToScVal(value.id, { type: 'u64' }),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('recipients'),
+      val: xdr.ScVal.scvVec(value.recipients.map((recipient) => new Address(recipient).toScVal())),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('shares'),
+      val: xdr.ScVal.scvVec(value.shares.map((share) => nativeToScVal(share, { type: 'u32' }))),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('total_shares'),
+      val: nativeToScVal(value.total_shares, { type: 'u32' }),
+    }),
+  ]);
 }
 
 /** Encodes an `Escrow` struct the way the contract's `get_escrow` returns it. */
