@@ -183,6 +183,25 @@ impl SplitsContract {
         env.storage().persistent().get(&DataKey::Split(split_id))
     }
 
+    /// Fetch multiple splits in request order, returning `None` for unknown ids.
+    /// Existing entries have their persistent TTL extended.
+    pub fn get_splits(env: Env, ids: Vec<u64>) -> Vec<Option<Split>> {
+        let mut splits = Vec::new(&env);
+        for id in ids {
+            let key = DataKey::Split(id);
+            let split = env.storage().persistent().get(&key);
+            if split.is_some() {
+                env.storage().persistent().extend_ttl(
+                    &key,
+                    LEDGER_BUMP_THRESHOLD,
+                    LEDGER_BUMP_LIMIT,
+                );
+            }
+            splits.push_back(split);
+        }
+        splits
+    }
+
     /// Return the amount every recipient would receive for a hypothetical
     /// distribution, in the same order as `recipients`.
     ///
