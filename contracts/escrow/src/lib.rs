@@ -1,5 +1,9 @@
 #![no_std]
 #![allow(clippy::too_many_arguments)]
+
+#[cfg(test)]
+extern crate std;
+
 use contract_version::CONTRACT_VERSION;
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env, Vec,
@@ -26,6 +30,7 @@ pub enum EscrowError {
     MilestoneIndexOutOfRange = 11,
     MilestoneAlreadyReleased = 12,
     MilestoneScheduleInvalid = 13,
+    InvalidArbiter = 14,
 }
 
 #[contracttype]
@@ -50,6 +55,9 @@ pub struct Escrow {
     pub amount: i128,
     pub deadline: u64,
     pub status: EscrowStatus,
+    /// The caller that finalized the escrow through release, refund or cancel.
+    /// `None` while the escrow is still `Created` or `Funded`.
+    pub finalized_by: Option<Address>,
 }
 
 #[contracttype]
@@ -102,6 +110,16 @@ pub struct EscrowRefunded {
     pub caller: Address,
     pub payer: Address,
     pub amount: i128,
+}
+
+/// Emitted when the payer replaces the arbiter of an unfunded escrow.
+#[contractevent(topics = ["escrow", "arbiter_changed"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArbiterChanged {
+    #[topic]
+    pub id: u64,
+    pub old_arbiter: Address,
+    pub new_arbiter: Address,
 }
 
 /// Emitted when an escrow is cancelled.
@@ -177,6 +195,7 @@ impl EscrowContract {
             amount,
             deadline,
             status: EscrowStatus::Created,
+            finalized_by: None,
         };
 
         let key = DataKey::Escrow(id);
@@ -295,6 +314,7 @@ impl EscrowContract {
         // Finalize before paying out, so the escrow is already closed to
         // `refund_escrow` and `cancel_escrow` while the token holds control.
         escrow.status = EscrowStatus::Released;
+        escrow.finalized_by = Some(caller.clone());
         env.storage().persistent().set(&key, &escrow);
         env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
 
@@ -365,6 +385,7 @@ impl EscrowContract {
         let all_released = released.iter().all(|flag| flag != 0);
         if all_released {
             escrow.status = EscrowStatus::Released;
+            escrow.finalized_by = Some(caller.clone());
             env.storage().persistent().set(&key, &escrow);
             env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
         }
@@ -410,6 +431,7 @@ impl EscrowContract {
 
         // Finalize before refunding (see `release_escrow`).
         escrow.status = EscrowStatus::Refunded;
+        escrow.finalized_by = Some(caller.clone());
         env.storage().persistent().set(&key, &escrow);
         env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
 
@@ -451,6 +473,7 @@ impl EscrowContract {
 
         // Finalize before refunding (see `release_escrow`).
         escrow.status = EscrowStatus::Cancelled;
+        escrow.finalized_by = Some(caller.clone());
         env.storage().persistent().set(&key, &escrow);
         env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
 
@@ -461,6 +484,44 @@ impl EscrowContract {
         }
 
         EscrowCancelled { id, payer: escrow.payer.clone() }.publish(&env);
+
+        Ok(())
+    }
+
+    /// Replace the arbiter of an unfunded escrow. Only the payer may call this,
+    /// and only while the escrow is still `Created`.
+    ///
+    /// The new arbiter must differ from both the payer and the payee, so the
+    /// role cannot be silently merged into one of the other parties.
+    pub fn set_arbiter(
+        env: Env,
+        id: u64,
+        caller: Address,
+        new_arbiter: Address,
+    ) -> Result<(), EscrowError> {
+        let key = DataKey::Escrow(id);
+        let mut escrow: Escrow =
+            env.storage().persistent().get(&key).ok_or(EscrowError::EscrowNotFound)?;
+
+        if escrow.status != EscrowStatus::Created {
+            return Err(EscrowError::InvalidStateTransition);
+        }
+
+        caller.require_auth();
+        if caller != escrow.payer {
+            return Err(EscrowError::UnauthorizedOperation);
+        }
+
+        if new_arbiter == escrow.payer || new_arbiter == escrow.payee {
+            return Err(EscrowError::InvalidArbiter);
+        }
+
+        let old_arbiter = escrow.arbiter.clone();
+        escrow.arbiter = new_arbiter.clone();
+        env.storage().persistent().set(&key, &escrow);
+        env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
+
+        ArbiterChanged { id, old_arbiter, new_arbiter }.publish(&env);
 
         Ok(())
     }

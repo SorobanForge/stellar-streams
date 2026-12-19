@@ -11,7 +11,9 @@ use soroban_sdk::{
 
 #[path = "../../test-support/test_support.rs"]
 mod support;
-use support::{account, advance_time, reentry_rejected, HostileToken, TestToken};
+use support::{
+    account, advance_time, events_with_topics, reentry_rejected, HostileToken, TestToken,
+};
 
 fn register(env: &Env) -> EscrowContractClient<'_> {
     EscrowContractClient::new(env, &env.register(EscrowContract, ()))
@@ -1118,8 +1120,11 @@ fn test_set_milestones_emits_milestones_configured() {
             .to_xdr(&env, &client.address)]
     );
 
-    // Check the raw topics and payload, as an indexer would decode them.
-    let event = &events.events()[0];
+    // The shared helper returns the event by its topic pair; decode the raw
+    // topics and payload from it, as an indexer would.
+    let matched = events_with_topics(&env, &client.address, "escrow", "milestones_configured");
+    assert_eq!(events, matched);
+    let event = &matched[0];
     let soroban_sdk::xdr::ContractEventBody::V0(body) = &event.body;
     let topics: soroban_sdk::Vec<soroban_sdk::Val> = body.topics.try_into_val(&env).unwrap();
     assert_eq!(
@@ -1161,4 +1166,182 @@ fn test_rejected_set_milestones_emits_no_event() {
         Err(Ok(EscrowError::MilestoneScheduleInvalid))
     );
     assert_eq!(env.events().all().filter_by_contract(&client.address).events().len(), 0);
+}
+
+/// Documented numeric codes for every `EscrowError` variant. Code 2 is
+/// retired (formerly `EscrowAlreadyExists`) and stays unused.
+const ESCROW_ERROR_TABLE: &[(u32, EscrowError)] = &[
+    (1, EscrowError::EscrowNotFound),
+    (3, EscrowError::InvalidAmount),
+    (4, EscrowError::UnauthorizedOperation),
+    (5, EscrowError::InvalidStateTransition),
+    (6, EscrowError::DeadlineNotReached),
+    (7, EscrowError::DeadlineExpired),
+    (8, EscrowError::AlreadyFinalized),
+    (9, EscrowError::InvalidDeadline),
+    (10, EscrowError::MilestoneScheduleNotFound),
+    (11, EscrowError::MilestoneIndexOutOfRange),
+    (12, EscrowError::MilestoneAlreadyReleased),
+    (13, EscrowError::MilestoneScheduleInvalid),
+    (14, EscrowError::InvalidArbiter),
+];
+
+#[test]
+fn test_escrow_error_codes_match_documented_table() {
+    for (code, variant) in ESCROW_ERROR_TABLE {
+        assert_eq!(*variant as u32, *code, "{variant:?} changed its code");
+        assert_eq!(
+            soroban_sdk::Error::from(*variant),
+            soroban_sdk::Error::from_contract_error(*code)
+        );
+        assert_eq!(
+            EscrowError::try_from(soroban_sdk::Error::from_contract_error(*code)),
+            Ok(*variant),
+            "code {code} no longer decodes to {variant:?}"
+        );
+    }
+
+    // Code 2 is retired and must stay unused so every other code is stable.
+    assert!(
+        ESCROW_ERROR_TABLE.iter().all(|(code, _)| *code != 2),
+        "retired escrow code 2 must not be assigned"
+    );
+    assert!(
+        EscrowError::try_from(soroban_sdk::Error::from_contract_error(2)).is_err(),
+        "retired escrow code 2 must not decode to a variant"
+    );
+
+    // Appending a variant without adding it to the table makes the next code
+    // decode successfully, which fails here.
+    let next = ESCROW_ERROR_TABLE.iter().map(|(code, _)| *code).max().unwrap() + 1;
+    assert!(
+        EscrowError::try_from(soroban_sdk::Error::from_contract_error(next)).is_err(),
+        "code {next} decodes: add the new variant to ESCROW_ERROR_TABLE and the docs"
+    );
+}
+#[test]
+fn test_finalized_by_tracks_release_refund_and_cancel() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    token.mint(&payer, 1000);
+    let client = register(&env);
+
+    // Created and funded escrows have no final caller yet.
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    assert_eq!(client.get_escrow(&1).unwrap().finalized_by, None);
+    client.fund_escrow(&1);
+    assert_eq!(client.get_escrow(&1).unwrap().finalized_by, None);
+
+    // Release by the payer.
+    client.release_escrow(&1, &payer);
+    assert_eq!(client.get_escrow(&1).unwrap().finalized_by, Some(payer.clone()));
+
+    // Refund by the payee.
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.fund_escrow(&2);
+    client.refund_escrow(&2, &payee);
+    assert_eq!(client.get_escrow(&2).unwrap().finalized_by, Some(payee.clone()));
+
+    // Cancellation by the payer.
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.cancel_escrow(&3, &payer);
+    assert_eq!(client.get_escrow(&3).unwrap().finalized_by, Some(payer.clone()));
+
+    // A milestone escrow records the caller that releases the final milestone.
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.set_milestones(&4, &payer, &vec![&env, 200, 300]);
+    client.fund_escrow(&4);
+    client.release_milestone(&4, &0, &payer);
+    assert_eq!(client.get_escrow(&4).unwrap().finalized_by, None);
+    client.release_milestone(&4, &1, &arbiter);
+    assert_eq!(client.get_escrow(&4).unwrap().finalized_by, Some(arbiter.clone()));
+}
+
+#[test]
+fn test_set_arbiter_replaces_arbiter_before_funding_only() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    let new_arbiter = account(&env);
+    token.mint(&payer, 1000);
+    let client = register(&env);
+
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+
+    // Payer only.
+    assert_eq!(
+        client.try_set_arbiter(&1, &arbiter, &new_arbiter),
+        Err(Ok(EscrowError::UnauthorizedOperation))
+    );
+    assert_eq!(
+        client.try_set_arbiter(&1, &payee, &new_arbiter),
+        Err(Ok(EscrowError::UnauthorizedOperation))
+    );
+
+    // The new arbiter must be neither the payer nor the payee.
+    assert_eq!(client.try_set_arbiter(&1, &payer, &payer), Err(Ok(EscrowError::InvalidArbiter)));
+    assert_eq!(client.try_set_arbiter(&1, &payer, &payee), Err(Ok(EscrowError::InvalidArbiter)));
+    assert_eq!(client.get_escrow(&1).unwrap().arbiter, arbiter);
+
+    // A valid replacement emits ArbiterChanged and is persisted.
+    client.set_arbiter(&1, &payer, &new_arbiter);
+    assert_eq!(
+        env.events().all().filter_by_contract(&client.address),
+        [ArbiterChanged { id: 1, old_arbiter: arbiter.clone(), new_arbiter: new_arbiter.clone() }
+            .to_xdr(&env, &client.address)],
+    );
+    assert_eq!(client.get_escrow(&1).unwrap().arbiter, new_arbiter);
+
+    // Rejected once the escrow is funded.
+    client.fund_escrow(&1);
+    let third = account(&env);
+    assert_eq!(
+        client.try_set_arbiter(&1, &payer, &third),
+        Err(Ok(EscrowError::InvalidStateTransition))
+    );
+    assert_eq!(client.get_escrow(&1).unwrap().arbiter, new_arbiter);
+
+    // The replacement can act as arbiter, and a finalized escrow still rejects.
+    client.release_escrow(&1, &new_arbiter);
+    assert_eq!(
+        client.try_set_arbiter(&1, &payer, &third),
+        Err(Ok(EscrowError::InvalidStateTransition))
+    );
+}
+
+#[test]
+fn test_fund_escrow_twice_does_not_pull_tokens_again() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    token.mint(&payer, 1000);
+    let client = register(&env);
+
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.fund_escrow(&1);
+    let payer_after_first = token.balance(&payer);
+    let contract_after_first = token.balance(&client.address);
+    let before = client.get_escrow(&1).unwrap();
+    assert_eq!(payer_after_first, 500);
+    assert_eq!(contract_after_first, 500);
+    assert_eq!(before.status, EscrowStatus::Funded);
+
+    assert_eq!(client.try_fund_escrow(&1), Err(Ok(EscrowError::InvalidStateTransition)));
+
+    // The second call pulled nothing and left the record unchanged.
+    assert_eq!(token.balance(&payer), payer_after_first);
+    assert_eq!(token.balance(&client.address), contract_after_first);
+    let after = client.get_escrow(&1).unwrap();
+    assert_eq!(after.amount, before.amount);
+    assert_eq!(after.status, before.status);
 }
