@@ -1696,6 +1696,18 @@ export type CreateStreamFromAmountParams = Omit<CreateStreamParams, 'amount'> & 
   amount: string;
 };
 
+/** Arguments for {@link StreamsClient.setMetadata}. */
+export interface SetMetadataParams {
+  /** Stream id as `bigint`, `number`, or decimal string. */
+  id: bigint | number | string;
+  /** Sender of the stream; its address is passed as the contract's explicit `sender` argument. */
+  sender: string;
+  /** New label, at most 64 UTF-8 bytes. */
+  label: string;
+  /** New reference, at most 128 UTF-8 bytes. */
+  reference: string;
+}
+
 /** Arguments for {@link StreamsClient.createStreams}. */
 export interface CreateStreamsParams {
   /** Account that funds every stream and signs the batch. */
@@ -1858,6 +1870,34 @@ export class StreamsClient extends SorobanClient {
    */
   async claimable(id: bigint | number | string): Promise<bigint> {
     return (await this.simulate('claimable', nativeToScVal(BigInt(id), { type: 'u64' }))) as bigint;
+  }
+
+  /**
+   * Currently withdrawable amounts for several streams in one simulation,
+   * aligned with `ids`: each position holds the claimable amount for that id,
+   * or `null` when no stream exists with that id.
+   *
+   * An empty input throws before any RPC call.
+   *
+   * @param ids - Stream ids as `bigint`, `number`, or decimal strings.
+   * @returns Claimable amounts aligned with `ids`, with `null` for unknown ids.
+   * @throws Error when `ids` is empty.
+   * @throws StreamsError when the simulation fails with a contract error.
+   * @example
+   * ```typescript
+   * const amounts = await client.claimableBatch([1n, 2n, 3n]);
+   * ```
+   */
+  async claimableBatch(ids: readonly (bigint | number | string)[]): Promise<(bigint | null)[]> {
+    if (ids.length === 0) {
+      throw new Error('claimableBatch requires at least one stream id.');
+    }
+    const normalized = ids.map((id) => BigInt(id));
+    const raw = await this.simulate('claimable_batch', nativeToScVal(normalized, { type: 'u64' }));
+    if (!Array.isArray(raw)) {
+      throw new ContractResponseError('claimable_batch', '<response>', 'an array');
+    }
+    return raw.map((entry) => (entry === null || entry === undefined ? null : (entry as bigint)));
   }
 
   /**
@@ -2559,6 +2599,45 @@ export class StreamsClient extends SorobanClient {
         nativeToScVal(BigInt(id), { type: 'u64' }),
         addressToScVal(publicKey),
         addressToScVal(newRecipient),
+      ],
+      opts,
+    );
+  }
+
+  /**
+   * Replace a stream's `label` and `reference` metadata. Only the stream's
+   * sender may call it, and only while the stream is not cancelled.
+   *
+   * The id, sender and metadata limits are validated before any simulation or
+   * wallet prompt. Over-long label or reference values throw here; the
+   * contract's own rejections surface as `StreamsError` codes
+   * `METADATA_TOO_LONG` or `ALREADY_CANCELLED`.
+   *
+   * @param params - stream id, sender, label and reference.
+   * @param opts - per-call write options; `opts.signal` aborts the prompt, submission and poll.
+   * @returns The hash of the confirmed transaction.
+   * @throws Error when `sender` is not a valid address or the metadata is too
+   *   long, or no `publicKey` / `signTransaction` was configured.
+   * @throws StreamsError when the contract rejects the call — `METADATA_TOO_LONG`,
+   *   `ALREADY_CANCELLED`, `STREAM_NOT_FOUND` or `UNAUTHORIZED`.
+   * @example
+   * ```typescript
+   * await client.setMetadata({ id: stream.id, sender: address, label: 'Payroll', reference: 'INV-1' });
+   * ```
+   */
+  async setMetadata<O extends WriteOptions = WriteOptions>(
+    params: SetMetadataParams,
+    opts: O = {} as O,
+  ): Promise<WriteResultFor<O>> {
+    assertAddress(params.sender, 'sender');
+    assertMetadata(params.label, params.reference);
+    return this.invoke(
+      'set_metadata',
+      [
+        nativeToScVal(BigInt(params.id), { type: 'u64' }),
+        addressToScVal(params.sender),
+        nativeToScVal(params.label, { type: 'string' }),
+        nativeToScVal(params.reference, { type: 'string' }),
       ],
       opts,
     );

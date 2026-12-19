@@ -8,7 +8,9 @@ use soroban_sdk::{
 
 #[path = "../../test-support/test_support.rs"]
 mod support;
-use support::{account, advance_time, reentry_rejected, HostileToken, TestToken};
+use support::{
+    account, advance_time, events_with_topics, reentry_rejected, HostileToken, TestToken,
+};
 
 fn register(env: &Env) -> EscrowContractClient<'_> {
     EscrowContractClient::new(env, &env.register(EscrowContract, ()))
@@ -1050,8 +1052,11 @@ fn test_set_milestones_emits_milestones_configured() {
             .to_xdr(&env, &client.address)]
     );
 
-    // Check the raw topics and payload, as an indexer would decode them.
-    let event = &events.events()[0];
+    // The shared helper returns the event by its topic pair; decode the raw
+    // topics and payload from it, as an indexer would.
+    let matched = events_with_topics(&env, &client.address, "escrow", "milestones_configured");
+    assert_eq!(events, matched);
+    let event = &matched[0];
     let soroban_sdk::xdr::ContractEventBody::V0(body) = &event.body;
     let topics: soroban_sdk::Vec<soroban_sdk::Val> = body.topics.try_into_val(&env).unwrap();
     assert_eq!(
