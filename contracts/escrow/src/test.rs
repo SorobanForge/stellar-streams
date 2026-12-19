@@ -1099,3 +1099,130 @@ fn test_rejected_set_milestones_emits_no_event() {
     );
     assert_eq!(env.events().all().filter_by_contract(&client.address).events().len(), 0);
 }
+
+#[test]
+fn test_finalized_by_tracks_release_refund_and_cancel() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    token.mint(&payer, 1000);
+    let client = register(&env);
+
+    // Created and funded escrows have no final caller yet.
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    assert_eq!(client.get_escrow(&1).unwrap().finalized_by, None);
+    client.fund_escrow(&1);
+    assert_eq!(client.get_escrow(&1).unwrap().finalized_by, None);
+
+    // Release by the payer.
+    client.release_escrow(&1, &payer);
+    assert_eq!(client.get_escrow(&1).unwrap().finalized_by, Some(payer.clone()));
+
+    // Refund by the payee.
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.fund_escrow(&2);
+    client.refund_escrow(&2, &payee);
+    assert_eq!(client.get_escrow(&2).unwrap().finalized_by, Some(payee.clone()));
+
+    // Cancellation by the payer.
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.cancel_escrow(&3, &payer);
+    assert_eq!(client.get_escrow(&3).unwrap().finalized_by, Some(payer.clone()));
+
+    // A milestone escrow records the caller that releases the final milestone.
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.set_milestones(&4, &payer, &vec![&env, 200, 300]);
+    client.fund_escrow(&4);
+    client.release_milestone(&4, &0, &payer);
+    assert_eq!(client.get_escrow(&4).unwrap().finalized_by, None);
+    client.release_milestone(&4, &1, &arbiter);
+    assert_eq!(client.get_escrow(&4).unwrap().finalized_by, Some(arbiter.clone()));
+}
+
+#[test]
+fn test_set_arbiter_replaces_arbiter_before_funding_only() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    let new_arbiter = account(&env);
+    token.mint(&payer, 1000);
+    let client = register(&env);
+
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+
+    // Payer only.
+    assert_eq!(
+        client.try_set_arbiter(&1, &arbiter, &new_arbiter),
+        Err(Ok(EscrowError::UnauthorizedOperation))
+    );
+    assert_eq!(
+        client.try_set_arbiter(&1, &payee, &new_arbiter),
+        Err(Ok(EscrowError::UnauthorizedOperation))
+    );
+
+    // The new arbiter must be neither the payer nor the payee.
+    assert_eq!(client.try_set_arbiter(&1, &payer, &payer), Err(Ok(EscrowError::InvalidArbiter)));
+    assert_eq!(client.try_set_arbiter(&1, &payer, &payee), Err(Ok(EscrowError::InvalidArbiter)));
+    assert_eq!(client.get_escrow(&1).unwrap().arbiter, arbiter);
+
+    // A valid replacement emits ArbiterChanged and is persisted.
+    client.set_arbiter(&1, &payer, &new_arbiter);
+    assert_eq!(
+        env.events().all().filter_by_contract(&client.address),
+        [ArbiterChanged { id: 1, old_arbiter: arbiter.clone(), new_arbiter: new_arbiter.clone() }
+            .to_xdr(&env, &client.address)],
+    );
+    assert_eq!(client.get_escrow(&1).unwrap().arbiter, new_arbiter);
+
+    // Rejected once the escrow is funded.
+    client.fund_escrow(&1);
+    let third = account(&env);
+    assert_eq!(
+        client.try_set_arbiter(&1, &payer, &third),
+        Err(Ok(EscrowError::InvalidStateTransition))
+    );
+    assert_eq!(client.get_escrow(&1).unwrap().arbiter, new_arbiter);
+
+    // The replacement can act as arbiter, and a finalized escrow still rejects.
+    client.release_escrow(&1, &new_arbiter);
+    assert_eq!(
+        client.try_set_arbiter(&1, &payer, &third),
+        Err(Ok(EscrowError::InvalidStateTransition))
+    );
+}
+
+#[test]
+fn test_fund_escrow_twice_does_not_pull_tokens_again() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    token.mint(&payer, 1000);
+    let client = register(&env);
+
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.fund_escrow(&1);
+    let payer_after_first = token.balance(&payer);
+    let contract_after_first = token.balance(&client.address);
+    let before = client.get_escrow(&1).unwrap();
+    assert_eq!(payer_after_first, 500);
+    assert_eq!(contract_after_first, 500);
+    assert_eq!(before.status, EscrowStatus::Funded);
+
+    assert_eq!(client.try_fund_escrow(&1), Err(Ok(EscrowError::InvalidStateTransition)));
+
+    // The second call pulled nothing and left the record unchanged.
+    assert_eq!(token.balance(&payer), payer_after_first);
+    assert_eq!(token.balance(&client.address), contract_after_first);
+    let after = client.get_escrow(&1).unwrap();
+    assert_eq!(after.amount, before.amount);
+    assert_eq!(after.status, before.status);
+}
