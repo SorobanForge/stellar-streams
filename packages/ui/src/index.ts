@@ -54,6 +54,12 @@ export type {
   ToastVariant,
 } from './toast';
 export { DataTable } from './DataTable';
+export { DescriptionList } from './DescriptionList';
+export type { DescriptionListItem, DescriptionListProps } from './DescriptionList';
+export { Timeline } from './Timeline';
+export type { TimelineItem, TimelineItemState, TimelineProps } from './Timeline';
+export { NetworkBadge, networkTone } from './NetworkBadge';
+export type { KnownNetwork, NetworkBadgeProps } from './NetworkBadge';
 export type { DataTableColumn, DataTableProps, DataTableSort, SortDirection } from './DataTable';
 export { Popover, Tooltip } from './overlays';
 export type { OverlayAlign, OverlaySide, PopoverProps, TooltipProps } from './overlays';
