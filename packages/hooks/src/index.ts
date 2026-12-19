@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StreamsClient } from '@stellar-starter-kit/sdk';
 import type { CreateStreamParams, Stream } from '@stellar-starter-kit/types';
 import { dedupeRequest } from './request-cache.js';
@@ -286,16 +286,45 @@ export function useStream(
 export type StreamMutationOptions = MutationOptions;
 export type StreamMutationResult<TArgs extends unknown[]> = MutationResult<TArgs>;
 
-/** Creates a stream, exposing the pending/success/error state to the caller. */
+/** Arguments of {@link useCreateStream}'s `create` (and `mutate`). */
+export type CreateStreamArgs = [params: CreateStreamParams, controlOptions?: StreamControlOptions];
+
+/** What {@link useCreateStream} returns: the shared mutation state, plus `create` and `result`. */
+export interface UseCreateStreamResult extends StreamMutationResult<CreateStreamArgs> {
+  /**
+   * Opens the stream. The same function as `mutate`: resolves to the confirmed
+   * `{ hash }`, or to `null` when the call was skipped or failed. Pass
+   * `{ signal }` to abort the wallet prompt, submission and confirmation poll.
+   */
+  create: StreamMutationResult<CreateStreamArgs>['mutate'];
+  /** The confirmed result of the last successful create; `null` otherwise. */
+  result: { hash: string } | null;
+}
+
+/**
+ * Creates a stream, exposing the pending/success/error state to the caller.
+ *
+ * It follows the shape of the other stream mutations: one call in flight at a
+ * time, a typed contract failure's code in `errorCode` (e.g.
+ * `'INVALID_SCHEDULE'`), and an optional `{ signal }` that aborts the call. A
+ * create that settles after the component unmounts updates nothing.
+ */
 export function useCreateStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[CreateStreamParams]> {
+): UseCreateStreamResult {
   const run = useCallback(
-    (streams: StreamsClient, params: CreateStreamParams) => streams.createStream(params),
+    (streams: StreamsClient, params: CreateStreamParams, controlOptions?: StreamControlOptions) =>
+      controlOptions ? streams.createStream(params, controlOptions) : streams.createStream(params),
     [],
   );
-  return useContractMutation<StreamsClient, [CreateStreamParams]>(client, run, options);
+  const mutation = useContractMutation<StreamsClient, CreateStreamArgs>(client, run, options);
+  const { hash, status } = mutation;
+  const result = useMemo(
+    () => (status === 'success' && hash !== null ? { hash } : null),
+    [hash, status],
+  );
+  return { ...mutation, create: mutation.mutate, result };
 }
 
 /** Amount being withdrawn, in the token's smallest unit. */

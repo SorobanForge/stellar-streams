@@ -369,6 +369,47 @@ export class FailoverTransport implements StreamsTransport {
   }
 }
 
+/** The newest closed ledger, as returned by {@link StreamsClient.getLatestLedger}. */
+export interface LatestLedger {
+  /** Ledger sequence number. */
+  sequence: number;
+  /** When the ledger closed, as a Unix timestamp in seconds; `null` when the host does not report it. */
+  closeTime: number | null;
+}
+
+/**
+ * Raised by {@link StreamsClient.getTokenMetadata} when a token contract
+ * answers `decimals` or `symbol` with something that is not usable metadata,
+ * e.g. no `decimals` at all. Amounts cannot be scaled without decimals, so the
+ * read fails instead of guessing.
+ */
+export class TokenMetadataError extends Error {
+  override readonly name = 'TokenMetadataError';
+
+  constructor(
+    /** The token contract that was read. */
+    readonly tokenId: string,
+    /** The metadata field that was missing or malformed. */
+    readonly field: 'decimals' | 'symbol',
+  ) {
+    super(`Token ${tokenId} returned no usable ${field}.`);
+  }
+}
+
+/** Validates a token's raw `decimals` and `symbol` reads. */
+function toTokenMetadata(tokenId: string, decimals: unknown, symbol: unknown): TokenMetadata {
+  const places = typeof decimals === 'bigint' ? Number(decimals) : decimals;
+  // SEP-41 `decimals` is a u32; anything that is not a whole number cannot
+  // scale an amount.
+  if (typeof places !== 'number' || !Number.isInteger(places) || places < 0) {
+    throw new TokenMetadataError(tokenId, 'decimals');
+  }
+  if (typeof symbol !== 'string') {
+    throw new TokenMetadataError(tokenId, 'symbol');
+  }
+  return { contractId: tokenId, decimals: places, symbol };
+}
+
 /**
  * Default for {@link StreamsClientOptions.requestTimeoutMs}: how long a single
  * Soroban RPC request may take before it is abandoned. Long enough for a slow
@@ -1112,6 +1153,35 @@ abstract class SorobanClient {
       );
     }
     this.transport = this.rpc;
+  }
+
+  /**
+   * The newest ledger the active RPC host has closed: its sequence and, when
+   * the host reports it, its close time. Compare a cached event cursor's
+   * ledger with `sequence` to see how far behind it is.
+   *
+   * The read goes through the same transport as every other call, so it uses
+   * the active host, fails over to the next on a transport failure, and is
+   * bounded by {@link StreamsClientOptions.requestTimeoutMs}.
+   *
+   * @returns `{ sequence, closeTime }`. `closeTime` is a Unix timestamp in
+   *   seconds, or `null` when the host's RPC version does not report one.
+   * @example
+   * ```typescript
+   * const { sequence } = await client.getLatestLedger();
+   * console.log(`cursor is ${sequence - cursorLedger} ledgers behind`);
+   * ```
+   */
+  async getLatestLedger(): Promise<LatestLedger> {
+    const response = await this.transport.getLatestLedger();
+    // `closeTime` is Unix seconds as a string. Older RPC versions leave it out
+    // even though the response type declares it, so check before converting.
+    const raw: unknown = response.closeTime;
+    const closeTime =
+      typeof raw === 'number' || (typeof raw === 'string' && /^\d+$/.test(raw))
+        ? Number(raw)
+        : null;
+    return { sequence: response.sequence, closeTime };
   }
 
   /** The RPC host currently serving requests, useful when diagnosing latency. */
@@ -1865,6 +1935,8 @@ export class StreamsClient extends SorobanClient {
    *   before any network call.
    * @throws StreamsError when the token does not implement SEP-41 `decimals`
    *   or `symbol`.
+   * @throws TokenMetadataError when the token answers without usable
+   *   `decimals` or `symbol`.
    * @example
    * ```typescript
    * import { parseTokenAmount } from '@stellar-starter-kit/utils';
@@ -1882,11 +1954,7 @@ export class StreamsClient extends SorobanClient {
       pending = Promise.all([
         this.simulateOn(token, 'decimals'),
         this.simulateOn(token, 'symbol'),
-      ]).then(([decimals, symbol]) => ({
-        contractId: tokenId,
-        decimals: Number(decimals),
-        symbol: String(symbol),
-      }));
+      ]).then(([decimals, symbol]) => toTokenMetadata(tokenId, decimals, symbol));
       this.tokens.set(tokenId, pending);
       pending.catch(() => this.tokens.delete(tokenId));
     }
@@ -2905,8 +2973,7 @@ function describeTransactionResult(result: xdr.TransactionResult | undefined): s
     const op = opResults[0];
     if (op && op.type === 'opInner') {
       const tr = op.tr;
-      const opCode =
-        tr.type === 'invokeHostFunction' ? tr.invokeHostFunctionResult.type : tr.type;
+      const opCode = tr.type === 'invokeHostFunction' ? tr.invokeHostFunctionResult.type : tr.type;
       return opCode ? `${code} (${opCode})` : code;
     }
     return code;
