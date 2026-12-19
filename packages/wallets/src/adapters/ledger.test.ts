@@ -201,7 +201,9 @@ describe('LedgerAdapter', () => {
     expect(Array.from(signature.signature.toBytes())).toEqual(
       Array.from(keypair.sign(await sha256(expectedBase))),
     );
-    expect(Array.from(signature.hint.toBytes())).toEqual(Array.from(keypair.rawPublicKey().subarray(-4)));
+    expect(Array.from(signature.hint.toBytes())).toEqual(
+      Array.from(keypair.rawPublicKey().subarray(-4)),
+    );
   });
 
   it('signs with the configured network when no network is requested', async () => {

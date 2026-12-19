@@ -48,14 +48,17 @@ export class FakeTransport implements StreamsTransport {
     throw new Error('getTransaction was not scripted for this test');
   });
 
-  readonly getLatestLedger = vi.fn<StreamsTransport['getLatestLedger']>(async () => ({
-    id: 'ledger-hash',
-    sequence: LATEST_LEDGER,
-    protocolVersion: '22',
-    closeTime: '0',
-    headerXdr: undefined,
-    metadataXdr: undefined,
-  }) as unknown as SorobanRpc.Api.GetLatestLedgerResponse);
+  readonly getLatestLedger = vi.fn<StreamsTransport['getLatestLedger']>(
+    async () =>
+      ({
+        id: 'ledger-hash',
+        sequence: LATEST_LEDGER,
+        protocolVersion: '22',
+        closeTime: '0',
+        headerXdr: undefined,
+        metadataXdr: undefined,
+      }) as unknown as SorobanRpc.Api.GetLatestLedgerResponse,
+  );
 
   readonly getEvents = vi.fn<StreamsTransport['getEvents']>(async () => {
     throw new Error('getEvents was not scripted for this test');
@@ -376,10 +379,13 @@ export function createdEvent(
     amount = 1_000_000_000n,
     ...event
   } = overrides as { sender?: string; recipient?: string; amount?: bigint };
+  const ledger = (event as { ledger?: number }).ledger ?? 100;
   return {
-    id: '0000000001-0000000001',
+    // Unique per ledger and stream, as real event ids are, so a scan that
+    // skips already-seen events never mistakes two events for one.
+    id: `${String(ledger).padStart(19, '0')}-${String(id).padStart(10, '0')}`,
     type: 'contract',
-    ledger: 100,
+    ledger,
     contractId: new Contract(CONTRACT_ID),
     topic: [
       xdr.ScVal.scvSymbol('stream'),
