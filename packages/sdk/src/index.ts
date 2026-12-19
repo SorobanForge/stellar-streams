@@ -1169,6 +1169,8 @@ const ERROR_DESCRIPTIONS: Record<ContractErrorCode, string> = {
   SplitNotFound: 'This split was not found.',
   Unauthorized: 'You are not allowed to do that.',
   ShareOverflow: 'The total shares are too large.',
+  RecipientIndexOutOfBounds: 'That recipient does not exist.',
+  InvalidStateTransition: 'This action is not allowed in the current state.',
   // Escrow contract
   ESCROW_NOT_FOUND: 'This escrow was not found.',
   ESCROW_ALREADY_EXISTS: 'This escrow already exists.',
