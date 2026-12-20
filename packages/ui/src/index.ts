@@ -56,6 +56,10 @@ export type {
 export { DataTable } from './DataTable';
 export { Pagination } from './Pagination';
 export type { PaginationProps } from './Pagination';
+export { CopyButton } from './CopyButton';
+export { InlineCode, middleTruncate } from './InlineCode';
+export type { InlineCodeProps } from './InlineCode';
+export type { CopyButtonProps, CopyButtonState } from './CopyButton';
 export type { DataTableColumn, DataTableProps, DataTableSort, SortDirection } from './DataTable';
 export { Popover, Tooltip } from './overlays';
 export type { OverlayAlign, OverlaySide, PopoverProps, TooltipProps } from './overlays';

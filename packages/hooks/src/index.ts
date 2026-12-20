@@ -97,6 +97,16 @@ export interface UseStreamResult {
  * `claimable` call) instead of each firing their own simulation. `refresh()`
  * bypasses that cache and always performs a fresh read.
  */
+/**
+ * Whether a stream can no longer change on its own: it was cancelled, or its
+ * schedule has ended so everything has vested. Withdrawals still change
+ * `withdrawn`, but those come from this app and refresh the stream themselves.
+ */
+function isFinalStream(stream: Stream | null): boolean {
+  if (!stream) return false;
+  return stream.cancelled || Date.now() / 1000 >= stream.endTime;
+}
+
 export function useStream(
   client: StreamsClient | null,
   id: StreamId | null,
@@ -125,6 +135,10 @@ export function useStream(
   const [isStale, setIsStale] = useState(false);
   const [isPolling, setIsPolling] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
+  // Whether the last chain read showed a final stream (cancelled or past its
+  // end). Taken from the read, not the optimistic overlay, so a cancel that is
+  // rolled back resumes polling.
+  const [settled, setSettled] = useState(false);
   const mounted = useRef(true);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   // Last value read from the chain; pending mutations are overlaid on it.
@@ -147,6 +161,7 @@ export function useStream(
     async (bypassCache: boolean) => {
       if (!client || id === null) {
         baseRef.current = null;
+        setSettled(false);
         setStream(null);
         setClaimable(0n);
         setError(null);
@@ -172,6 +187,7 @@ export function useStream(
             ]);
             if (!mounted.current) return;
             baseRef.current = nextStream;
+            setSettled(isFinalStream(nextStream));
             // A fresh read supersedes the optimistic values of settled writes.
             if (key !== null) clearSettledOptimistic(client, key);
             setStream(key === null ? nextStream : applyOptimistic(client, key, nextStream));
@@ -224,8 +240,17 @@ export function useStream(
 
   // Handle polling with visibility awareness
   useEffect(() => {
-    // Skip during SSR or when polling is disabled
-    if (typeof window === 'undefined' || !pollMs || pollMs <= 0 || !client || id === null) {
+    // Skip during SSR, when polling is disabled, and once the stream is final:
+    // a cancelled or completed stream cannot vest further, so another read
+    // would only return the same values. `refresh()` still reads on demand.
+    if (
+      typeof window === 'undefined' ||
+      !pollMs ||
+      pollMs <= 0 ||
+      !client ||
+      id === null ||
+      settled
+    ) {
       setIsPolling(false);
       return;
     }
@@ -280,105 +305,9 @@ export function useStream(
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [pollMs, refresh, client, id]);
+  }, [pollMs, refresh, client, id, settled]);
 
   return { stream, claimable, loading, error, isStale, isPolling, lastUpdatedAt, refresh };
-}
-
-export interface UseStreamConfigOptions {
-  /** Extra fetch attempts after the first failure. Defaults to `2`. */
-  retries?: number;
-  /** Delay before the first retry. Each further attempt doubles it. Defaults to `500`. */
-  retryDelayMs?: number;
-  /** Upper bound for the backoff delay. Defaults to `8000`. */
-  maxRetryDelayMs?: number;
-}
-
-export interface UseStreamConfigResult {
-  /** Protocol config, or `null` before the first load or on an uninitialized contract. */
-  config: StreamConfig | null;
-  loading: boolean;
-  error: string | null;
-  refresh: () => Promise<void>;
-}
-
-/**
- * Loads the protocol configuration (admin, treasury and fee) from a
- * `StreamsClient`, re-fetching whenever the client changes and exposing a
- * `refresh`.
- *
- * An uninitialized contract resolves to `config === null` with no error.
- * Concurrent mounts for the same client share one in-flight `getConfig` call
- * through the request cache; `refresh()` bypasses that cache and always
- * performs a fresh read.
- */
-export function useStreamConfig(
-  client: StreamsClient | null,
-  options: UseStreamConfigOptions = {},
-): UseStreamConfigResult {
-  const retries = options.retries ?? DEFAULT_RETRIES;
-  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
-  const maxRetryDelayMs = options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
-
-  const [config, setConfig] = useState<StreamConfig | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const mounted = useRef(true);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const load = useCallback(
-    async (bypassCache: boolean) => {
-      if (!client) {
-        setConfig(null);
-        setError(null);
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setError(null);
-      try {
-        for (let attempt = 0; ; attempt += 1) {
-          try {
-            const readConfig = () => client.getConfig();
-            const request = bypassCache
-              ? readConfig()
-              : dedupeRequest(client, 'config', readConfig);
-            const nextConfig = await request;
-            if (!mounted.current) return;
-            setConfig(nextConfig);
-            setError(null);
-            return;
-          } catch (err) {
-            if (!mounted.current) return;
-            if (attempt >= retries) {
-              setError(err instanceof Error ? err.message : 'Failed to load stream config');
-              return;
-            }
-            await sleep(Math.min(retryDelayMs * 2 ** attempt, maxRetryDelayMs));
-            if (!mounted.current) return;
-          }
-        }
-      } finally {
-        if (mounted.current) setLoading(false);
-      }
-    },
-    [client, retries, retryDelayMs, maxRetryDelayMs],
-  );
-
-  /** Manual refresh: always bypasses the in-flight cache. */
-  const refresh = useCallback(() => load(true), [load]);
-
-  useEffect(() => {
-    void load(false);
-  }, [load]);
-
-  return { config, loading, error, refresh };
 }
 
 export type StreamMutationOptions = MutationOptions;
