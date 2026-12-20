@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StreamsClient } from '@stellar-starter-kit/sdk';
-import type { CreateStreamParams, Stream } from '@stellar-starter-kit/types';
+import type { CreateStreamParams, Stream, StreamConfig } from '@stellar-starter-kit/types';
 import { dedupeRequest } from './request-cache.js';
 import { useContractMutation, type MutationOptions, type MutationResult } from './mutation.js';
 import {
@@ -308,19 +308,144 @@ export function useStream(
   return { stream, claimable, loading, error, isStale, isPolling, lastUpdatedAt, refresh };
 }
 
+export interface UseStreamConfigOptions {
+  /** Extra fetch attempts after the first failure. Defaults to `2`. */
+  retries?: number;
+  /** Delay before the first retry. Each further attempt doubles it. Defaults to `500`. */
+  retryDelayMs?: number;
+  /** Upper bound for the backoff delay. Defaults to `8000`. */
+  maxRetryDelayMs?: number;
+}
+
+export interface UseStreamConfigResult {
+  /** Protocol config, or `null` before the first load or on an uninitialized contract. */
+  config: StreamConfig | null;
+  loading: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
+}
+
+/**
+ * Loads the protocol configuration (admin, treasury and fee) from a
+ * `StreamsClient`, re-fetching whenever the client changes and exposing a
+ * `refresh`.
+ *
+ * An uninitialized contract resolves to `config === null` with no error.
+ * Concurrent mounts for the same client share one in-flight `getConfig` call
+ * through the request cache; `refresh()` bypasses that cache and always
+ * performs a fresh read.
+ */
+export function useStreamConfig(
+  client: StreamsClient | null,
+  options: UseStreamConfigOptions = {},
+): UseStreamConfigResult {
+  const retries = options.retries ?? DEFAULT_RETRIES;
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const maxRetryDelayMs = options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
+
+  const [config, setConfig] = useState<StreamConfig | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const load = useCallback(
+    async (bypassCache: boolean) => {
+      if (!client) {
+        setConfig(null);
+        setError(null);
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      setError(null);
+      try {
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            const readConfig = () => client.getConfig();
+            const request = bypassCache
+              ? readConfig()
+              : dedupeRequest(client, 'config', readConfig);
+            const nextConfig = await request;
+            if (!mounted.current) return;
+            setConfig(nextConfig);
+            setError(null);
+            return;
+          } catch (err) {
+            if (!mounted.current) return;
+            if (attempt >= retries) {
+              setError(err instanceof Error ? err.message : 'Failed to load stream config');
+              return;
+            }
+            await sleep(Math.min(retryDelayMs * 2 ** attempt, maxRetryDelayMs));
+            if (!mounted.current) return;
+          }
+        }
+      } finally {
+        if (mounted.current) setLoading(false);
+      }
+    },
+    [client, retries, retryDelayMs, maxRetryDelayMs],
+  );
+
+  /** Manual refresh: always bypasses the in-flight cache. */
+  const refresh = useCallback(() => load(true), [load]);
+
+  useEffect(() => {
+    void load(false);
+  }, [load]);
+
+  return { config, loading, error, refresh };
+}
+
 export type StreamMutationOptions = MutationOptions;
 export type StreamMutationResult<TArgs extends unknown[]> = MutationResult<TArgs>;
 
-/** Creates a stream, exposing the pending/success/error state to the caller. */
+/** Arguments of {@link useCreateStream}'s `create` (and `mutate`). */
+export type CreateStreamArgs = [params: CreateStreamParams, controlOptions?: StreamControlOptions];
+
+/** What {@link useCreateStream} returns: the shared mutation state, plus `create` and `result`. */
+export interface UseCreateStreamResult extends StreamMutationResult<CreateStreamArgs> {
+  /**
+   * Opens the stream. The same function as `mutate`: resolves to the confirmed
+   * `{ hash }`, or to `null` when the call was skipped or failed. Pass
+   * `{ signal }` to abort the wallet prompt, submission and confirmation poll.
+   */
+  create: StreamMutationResult<CreateStreamArgs>['mutate'];
+  /** The confirmed result of the last successful create; `null` otherwise. */
+  result: { hash: string } | null;
+}
+
+/**
+ * Creates a stream, exposing the pending/success/error state to the caller.
+ *
+ * It follows the shape of the other stream mutations: one call in flight at a
+ * time, a typed contract failure's code in `errorCode` (e.g.
+ * `'INVALID_SCHEDULE'`), and an optional `{ signal }` that aborts the call. A
+ * create that settles after the component unmounts updates nothing.
+ */
 export function useCreateStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[CreateStreamParams]> {
+): UseCreateStreamResult {
   const run = useCallback(
-    (streams: StreamsClient, params: CreateStreamParams) => streams.createStream(params),
+    (streams: StreamsClient, params: CreateStreamParams, controlOptions?: StreamControlOptions) =>
+      controlOptions ? streams.createStream(params, controlOptions) : streams.createStream(params),
     [],
   );
-  return useContractMutation<StreamsClient, [CreateStreamParams]>(client, run, options);
+  const mutation = useContractMutation<StreamsClient, CreateStreamArgs>(client, run, options);
+  const { hash, status } = mutation;
+  const result = useMemo(
+    () => (status === 'success' && hash !== null ? { hash } : null),
+    [hash, status],
+  );
+  return { ...mutation, create: mutation.mutate, result };
 }
 
 /** Amount being withdrawn, in the token's smallest unit. */

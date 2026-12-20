@@ -1,11 +1,11 @@
 #![cfg(test)]
 #![allow(elided_lifetimes_in_paths, mismatched_lifetime_syntaxes)]
 use super::*;
-use soroban_sdk::{testutils::Ledger, vec, Env, IntoVal};
+use soroban_sdk::{testutils::Ledger, vec, Env, Event, IntoVal};
 
 #[path = "../../test-support/test_support.rs"]
 mod support;
-use support::{account, reentry_rejected, HostileToken, TestToken};
+use support::{account, events_with_topics, reentry_rejected, HostileToken, TestToken};
 
 fn register(env: &Env) -> SplitsContractClient<'_> {
     SplitsContractClient::new(env, &env.register(SplitsContract, ()))
@@ -509,8 +509,110 @@ fn test_propagated_reentry_rolls_back_the_whole_distribute() {
 }
 
 #[test]
+fn test_get_recipient_shares_returns_configured_weights_in_order() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = register(&env);
+    let creator = account(&env);
+    let a = account(&env);
+    let b = account(&env);
+    let c = account(&env);
+
+    let id = client.create_split(
+        &creator,
+        &vec![&env, a.clone(), b.clone(), c.clone()],
+        &vec![&env, 4u32, 2u32, 1u32],
+    );
+    assert_eq!(client.get_recipient_shares(&id), Some(vec![&env, 4u32, 2u32, 1u32]));
+
+    // An unknown split has no shares.
+    assert_eq!(client.get_recipient_shares(&99), None);
+
+    // After update_shares the view matches the stored configuration, aligned
+    // with the new recipient order.
+    client.update_shares(
+        &id,
+        &creator,
+        &vec![&env, c.clone(), a.clone(), b.clone()],
+        &vec![&env, 1u32, 5u32, 3u32],
+    );
+    let stored = client.get_split(&id).unwrap();
+    assert_eq!(stored.recipients, vec![&env, c, a, b]);
+    assert_eq!(stored.shares, vec![&env, 1u32, 5u32, 3u32]);
+    assert_eq!(client.get_recipient_shares(&id), Some(stored.shares));
+}
+
+#[test]
+fn test_events_expose_namespace_and_action_topics() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    token.mint(&payer, 1000);
+    let client = register(&env);
+    let creator = account(&env);
+    let a = account(&env);
+    let b = account(&env);
+
+    let id =
+        client.create_split(&creator, &vec![&env, a.clone(), b.clone()], &vec![&env, 3u32, 1u32]);
+    let created = events_with_topics(&env, &client.address, "splits", "created");
+    assert_eq!(
+        created,
+        [SplitCreated { id, creator: creator.clone(), total_shares: 4 }
+            .to_xdr(&env, &client.address)]
+    );
+
+    client.distribute(&id, &payer, &token.id, &1000);
+    let distributed = events_with_topics(&env, &client.address, "splits", "distrib");
+    assert_eq!(
+        distributed,
+        [SplitDistributed { id, from: payer, token: token.id.clone(), amount: 1000 }
+            .to_xdr(&env, &client.address)]
+    );
+}
+
+#[test]
 fn test_version_matches_shared_constant() {
     let env = Env::default();
     let client = register(&env);
     assert_eq!(client.version(), CONTRACT_VERSION);
+}
+
+/// Documented numeric codes for every `SplitError` variant, in enum order.
+const SPLIT_ERROR_TABLE: &[(u32, SplitError)] = &[
+    (1, SplitError::EmptyRecipients),
+    (2, SplitError::LengthMismatch),
+    (3, SplitError::InvalidShares),
+    (4, SplitError::InvalidAmount),
+    (5, SplitError::DuplicateRecipient),
+    (6, SplitError::SplitNotFound),
+    (7, SplitError::Unauthorized),
+    (8, SplitError::ShareOverflow),
+    (9, SplitError::RecipientIndexOutOfBounds),
+    (10, SplitError::InvalidStateTransition),
+];
+
+#[test]
+fn test_split_error_codes_match_documented_table() {
+    for (code, variant) in SPLIT_ERROR_TABLE {
+        assert_eq!(*variant as u32, *code, "{variant:?} changed its code");
+        assert_eq!(
+            soroban_sdk::Error::from(*variant),
+            soroban_sdk::Error::from_contract_error(*code)
+        );
+        assert_eq!(
+            SplitError::try_from(soroban_sdk::Error::from_contract_error(*code)),
+            Ok(*variant),
+            "code {code} no longer decodes to {variant:?}"
+        );
+    }
+
+    // Appending a variant without adding it to the table makes the next code
+    // decode successfully, which fails here.
+    let next = SPLIT_ERROR_TABLE.iter().map(|(code, _)| *code).max().unwrap() + 1;
+    assert!(
+        SplitError::try_from(soroban_sdk::Error::from_contract_error(next)).is_err(),
+        "code {next} decodes: add the new variant to SPLIT_ERROR_TABLE and the docs"
+    );
 }
