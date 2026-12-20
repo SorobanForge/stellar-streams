@@ -3,7 +3,10 @@
 use super::*;
 use proptest::prelude::*;
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
+    testutils::{
+        storage::{Instance as _, Persistent as _},
+        Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
+    },
     Env, Event, IntoVal, String, Val, Vec,
 };
 
@@ -826,11 +829,21 @@ fn test_create_streams_accepts_exactly_max_batch() {
     assert_eq!(ids.get(MAX_BATCH - 1).unwrap(), MAX_BATCH as u64);
     assert_eq!(client.next_stream_id(), MAX_BATCH as u64 + 1);
 
-    for id in 1..=MAX_BATCH as u64 {
-        assert_eq!(client.get_stream(&id).unwrap().id, id);
+    let mut expected_balance = 0i128;
+    for index in 0..MAX_BATCH {
+        let id = ids.get(index).unwrap();
+        if index > 0 {
+            assert!(id > ids.get(index - 1).unwrap());
+        }
+        let (expected_recipient, expected_amount, _, _, _) = entries.get(index).unwrap();
+        let stream = client.get_stream(&id).unwrap();
+        assert_eq!(stream.id, id);
+        assert_eq!(stream.recipient, expected_recipient);
+        assert_eq!(stream.total_amount, expected_amount);
+        expected_balance += expected_amount;
     }
-    assert_eq!(token.balance(&sender), 0);
-    assert_eq!(token.balance(&client.address), MAX_BATCH as i128 * 100);
+    assert_eq!(token.balance(&sender), MAX_BATCH as i128 * 100 - expected_balance);
+    assert_eq!(token.balance(&client.address), expected_balance);
 }
 
 #[test]
@@ -2608,18 +2621,53 @@ fn test_get_streams_bumps_persistent_ttl() {
         l.max_entry_ttl = 3_000_000;
     });
     let (token, sender, recipient, client) = setup(&env);
-    token.mint(&sender, 1000);
-    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    token.mint(&sender, 2000);
+    let id1 = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let recipient2 = account(&env);
+    let id2 = create(&env, &client, &sender, &recipient2, &token.id, 1000, 0, 1000, 0);
 
-    // Move close to expiry.
+    // Move close to expiry; each record has only 9,999 ledgers remaining.
     env.ledger().with_mut(|l| l.sequence_number = 590_000);
-    let ids = Vec::from_array(&env, [id]);
+    let ttl_before = env.as_contract(&client.address, || {
+        (
+            env.storage().persistent().get_ttl(&DataKey::Stream(id1)),
+            env.storage().persistent().get_ttl(&DataKey::Stream(id2)),
+        )
+    });
+    assert_eq!(ttl_before, (9_999, 9_999));
+    let ids = Vec::from_array(&env, [id2, 9999, id1]);
     let res = client.get_streams(&ids);
-    assert!(res.get(0).unwrap().is_some());
+    assert_eq!(res.get(0).unwrap().map(|s| s.id), Some(id2));
+    assert_eq!(res.get(1).unwrap(), None);
+    assert_eq!(res.get(2).unwrap().map(|s| s.id), Some(id1));
+    let ttl_after = env.as_contract(&client.address, || {
+        (
+            env.storage().persistent().get_ttl(&DataKey::Stream(id1)),
+            env.storage().persistent().get_ttl(&DataKey::Stream(id2)),
+        )
+    });
+    assert!(ttl_after.0 > ttl_before.0 && ttl_after.1 > ttl_before.1);
+
+    // Missing-only reads do not create a persistent entry.
+    let missing = Vec::from_array(&env, [8888]);
+    assert_eq!(client.get_streams(&missing).get(0).unwrap(), None);
+    assert!(!env.as_contract(&client.address, || {
+        env.storage().persistent().has(&DataKey::Stream(8888))
+    }));
+
+    // An empty batch does not extend the instance TTL.
+    let instance_ttl_before =
+        env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    let empty: Vec<u64> = Vec::new(&env);
+    assert!(client.get_streams(&empty).is_empty());
+    let instance_ttl_after =
+        env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    assert_eq!(instance_ttl_after, instance_ttl_before);
 
     // Past the original expiry, entry is still alive because get_streams bumped its TTL.
     env.ledger().with_mut(|l| l.sequence_number = 650_000);
-    assert!(client.get_stream(&id).is_some());
+    assert!(client.get_stream(&id1).is_some());
+    assert!(client.get_stream(&id2).is_some());
 }
 
 // ==================== Issue #526: claimable_batch tests ====================
