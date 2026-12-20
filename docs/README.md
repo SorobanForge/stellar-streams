@@ -15,9 +15,8 @@ Welcome to the Stellar Streams protocol documentation. Use this index to navigat
 | **[Wallet Adapters](wallet-adapters.md)**           | Implementing `WalletAdapter` from scratch, registering a wallet, the rejection vs. cancellation error contract, and testing with the shared wallet mock.                           |
 | **[Deployments](deployments.md)**                   | Testnet and Mainnet contract IDs, deployment ledger sequences, and explorer links.                                                                                                 |
 | **[Good First Issues](good-first-issues.md)**       | Curated roadmap of beginner and contributor tasks across contracts, SDK, and web dashboard.                                                                                        |
-| **[CLI Command Reference (`streams`)](cli.md)**     | Complete reference for every `streams` command, flag, environment variable, `--dry-run` simulation output, JSON behaviour, and exit code.                                          |
-| **[Testing Harness API](testing-harness.md)**       | API reference for `@stellar-starter-kit/testing`: `createTestClient`, `createFakeTransport`, failure injection hooks, protocol fixtures, and resetting state between tests.        |
-| **[SDK Testing Guide](sdk-testing.md)**             | Standalone guide to testing the SDK without a network using a custom `StreamsTransport` and testing RPC failover.                                                                  |
+| **[CLI (`streams`)](cli.md)**                       | Creating, inspecting, withdrawing, and cancelling streams from the terminal, including network selection and dry runs.                                                             |
+| **[Contract Error Codes](error-codes.md)**          | Every stream, splits and escrow error code with its number, SDK `code`, the calls that raise it and the cause, including the codes that are never returned.                        |
 
 ---
 
