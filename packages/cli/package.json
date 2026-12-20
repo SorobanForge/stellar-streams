@@ -2,7 +2,7 @@
   "name": "@stellar-starter-kit/cli",
   "version": "0.1.0",
   "private": true,
-  "description": "Command line tool for creating, inspecting and withdrawing Stellar Streams",
+  "description": "Command line tool for creating, inspecting, withdrawing and cancelling Stellar Streams",
   "type": "module",
   "bin": {
     "streams": "./dist/bin.js"
