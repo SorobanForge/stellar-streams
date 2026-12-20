@@ -16,6 +16,7 @@ Welcome to the Stellar Streams protocol documentation. Use this index to navigat
 | **[Deployments](deployments.md)**                   | Testnet and Mainnet contract IDs, deployment ledger sequences, and explorer links.                                                                                                 |
 | **[Good First Issues](good-first-issues.md)**       | Curated roadmap of beginner and contributor tasks across contracts, SDK, and web dashboard.                                                                                        |
 | **[CLI (`streams`)](cli.md)**                       | Creating, inspecting, and withdrawing streams from the terminal, including network selection and dry runs.                                                                         |
+| **[Contract Error Codes](error-codes.md)**          | Every stream, splits and escrow error code with its number, SDK `code`, the calls that raise it and the cause, including the codes that are never returned.                        |
 
 ---
 
