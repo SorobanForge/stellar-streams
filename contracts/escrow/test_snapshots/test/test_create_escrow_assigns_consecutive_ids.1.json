@@ -350,6 +350,12 @@
                   },
                   {
                     "key": {
+                      "symbol": "finalized_by"
+                    },
+                    "val": "void"
+                  },
+                  {
+                    "key": {
                       "symbol": "id"
                     },
                     "val": {
@@ -439,6 +445,12 @@
                     "val": {
                       "u64": "1000"
                     }
+                  },
+                  {
+                    "key": {
+                      "symbol": "finalized_by"
+                    },
+                    "val": "void"
                   },
                   {
                     "key": {
@@ -534,6 +546,12 @@
                   },
                   {
                     "key": {
+                      "symbol": "finalized_by"
+                    },
+                    "val": "void"
+                  },
+                  {
+                    "key": {
                       "symbol": "id"
                     },
                     "val": {
@@ -623,6 +641,12 @@
                     "val": {
                       "u64": "1000"
                     }
+                  },
+                  {
+                    "key": {
+                      "symbol": "finalized_by"
+                    },
+                    "val": "void"
                   },
                   {
                     "key": {
