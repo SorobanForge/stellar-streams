@@ -77,9 +77,20 @@ streams withdraw 12
 
 Withdraws everything currently claimable. Only the recipient can authorize it.
 
+### Cancel
+
+```bash
+streams cancel 12
+```
+
+Cancels the stream and prints the transaction hash. The unvested balance goes back to the sender,
+and the recipient can still withdraw what had vested. Only the sender can authorize it, and
+cancelling a stream that is already cancelled fails with `ALREADY_CANCELLED` rather than doing
+nothing.
+
 ## Dry run
 
-Add `--dry-run` to `create` or `withdraw` to simulate against the selected
+Add `--dry-run` to `create`, `withdraw` or `cancel` to simulate against the selected
 network without signing or submitting. The CLI prints the assembled transaction
 XDR plus the minimum resource fee and simulated CPU/memory cost, which is
 exactly what the SDK returns from `simulateOnly`.
