@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Keypair, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
+import { ContractResponseError } from '@stellar-starter-kit/types';
 import { StreamsError } from './index';
 import {
   CONTRACT_ID,
@@ -44,6 +45,17 @@ describe('read call decoding', () => {
         ),
         claimable: nativeToScVal(1_250_000_000n, { type: 'i128' }),
         vested: nativeToScVal(2_500_000_000n, { type: 'i128' }),
+        unvested: nativeToScVal(750_000_000n, { type: 'i128' }),
+        preview_withdraw: nativeToScVal(
+          { gross: 250_000_000n, fee: 6_250_000n, net: 243_750_000n },
+          {
+            type: {
+              gross: ['symbol', 'i128'],
+              fee: ['symbol', 'i128'],
+              net: ['symbol', 'i128'],
+            },
+          },
+        ),
         next_stream_id: nativeToScVal(9_007_199_254_740_993n, { type: 'u64' }),
       }),
     );
@@ -94,6 +106,67 @@ describe('read call decoding', () => {
 
     await expect(client.claimable(7)).resolves.toBe(1_250_000_000n);
     await expect(client.vested(7)).resolves.toBe(2_500_000_000n);
+  });
+
+  it('decodes unvested as a bigint for bigint, number and string ids', async () => {
+    const client = makeClient({ transport: rpc });
+
+    await expect(client.getUnvested(7n)).resolves.toBe(750_000_000n);
+    await expect(client.getUnvested(7)).resolves.toBe(750_000_000n);
+    await expect(client.getUnvested('7')).resolves.toBe(750_000_000n);
+
+    const calls = rpc.simulateTransaction.mock.calls.map(([tx]) => ({
+      call: invokedCall(tx),
+      args: invokedArgs(tx).map((arg) => scValToNative(arg)),
+    }));
+    expect(calls).toEqual([
+      { call: { contractId: CONTRACT_ID, method: 'unvested' }, args: [7n] },
+      { call: { contractId: CONTRACT_ID, method: 'unvested' }, args: [7n] },
+      { call: { contractId: CONTRACT_ID, method: 'unvested' }, args: [7n] },
+    ]);
+  });
+
+  it('decodes preview_withdraw into gross, fee and net bigints', async () => {
+    const client = makeClient({ transport: rpc });
+
+    await expect(client.previewWithdraw('7')).resolves.toEqual({
+      gross: 250_000_000n,
+      fee: 6_250_000n,
+      net: 243_750_000n,
+    });
+
+    const tx = rpc.simulateTransaction.mock.calls[0]![0];
+    expect(invokedCall(tx)).toEqual({ contractId: CONTRACT_ID, method: 'preview_withdraw' });
+    expect(invokedArgs(tx).map((arg) => scValToNative(arg))).toEqual([7n]);
+  });
+
+  it('validates a malformed preview_withdraw response', async () => {
+    rpc.simulateTransaction.mockResolvedValue(
+      simulationSuccess(
+        xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol('gross'),
+            val: nativeToScVal(250_000_000n, { type: 'i128' }),
+          }),
+        ]),
+      ),
+    );
+
+    await expect(makeClient({ transport: rpc }).previewWithdraw(7)).rejects.toBeInstanceOf(
+      ContractResponseError,
+    );
+  });
+
+  it('accepts an AbortSignal and makes no RPC call when already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('dashboard unmounted'));
+    const client = makeClient({ transport: rpc });
+
+    await expect(client.getUnvested(7, controller.signal)).rejects.toThrow('dashboard unmounted');
+    await expect(client.previewWithdraw(7, controller.signal)).rejects.toThrow(
+      'dashboard unmounted',
+    );
+    expect(rpc.calls()).toBe(0);
   });
 
   it('decodes next_stream_id as a bigint without precision loss', async () => {

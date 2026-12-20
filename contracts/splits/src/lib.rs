@@ -1,5 +1,8 @@
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
 use contract_version::CONTRACT_VERSION;
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env, Vec,
@@ -183,23 +186,15 @@ impl SplitsContract {
         env.storage().persistent().get(&DataKey::Split(split_id))
     }
 
-    /// Fetch multiple splits in request order, returning `None` for unknown ids.
-    /// Existing entries have their persistent TTL extended.
-    pub fn get_splits(env: Env, ids: Vec<u64>) -> Vec<Option<Split>> {
-        let mut splits = Vec::new(&env);
-        for id in ids {
-            let key = DataKey::Split(id);
-            let split = env.storage().persistent().get(&key);
-            if split.is_some() {
-                env.storage().persistent().extend_ttl(
-                    &key,
-                    LEDGER_BUMP_THRESHOLD,
-                    LEDGER_BUMP_LIMIT,
-                );
-            }
-            splits.push_back(split);
-        }
-        splits
+    /// Return the configured share weights of `split_id`, in recipient order.
+    ///
+    /// Unlike [`SplitsContract::recipient_share`], which previews a payout
+    /// amount, this view exposes the stored weights that line up with
+    /// `recipients` in [`SplitsContract::get_split`]. An unknown split returns
+    /// `None`.
+    pub fn get_recipient_shares(env: Env, split_id: u64) -> Option<Vec<u32>> {
+        let split: Option<Split> = env.storage().persistent().get(&DataKey::Split(split_id));
+        split.map(|split| split.shares)
     }
 
     /// Return the amount every recipient would receive for a hypothetical
