@@ -95,6 +95,16 @@ export interface UseStreamResult {
  * `claimable` call) instead of each firing their own simulation. `refresh()`
  * bypasses that cache and always performs a fresh read.
  */
+/**
+ * Whether a stream can no longer change on its own: it was cancelled, or its
+ * schedule has ended so everything has vested. Withdrawals still change
+ * `withdrawn`, but those come from this app and refresh the stream themselves.
+ */
+function isFinalStream(stream: Stream | null): boolean {
+  if (!stream) return false;
+  return stream.cancelled || Date.now() / 1000 >= stream.endTime;
+}
+
 export function useStream(
   client: StreamsClient | null,
   id: StreamId | null,
@@ -123,6 +133,10 @@ export function useStream(
   const [isStale, setIsStale] = useState(false);
   const [isPolling, setIsPolling] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
+  // Whether the last chain read showed a final stream (cancelled or past its
+  // end). Taken from the read, not the optimistic overlay, so a cancel that is
+  // rolled back resumes polling.
+  const [settled, setSettled] = useState(false);
   const mounted = useRef(true);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   // Last value read from the chain; pending mutations are overlaid on it.
@@ -145,6 +159,7 @@ export function useStream(
     async (bypassCache: boolean) => {
       if (!client || id === null) {
         baseRef.current = null;
+        setSettled(false);
         setStream(null);
         setClaimable(0n);
         setError(null);
@@ -170,6 +185,7 @@ export function useStream(
             ]);
             if (!mounted.current) return;
             baseRef.current = nextStream;
+            setSettled(isFinalStream(nextStream));
             // A fresh read supersedes the optimistic values of settled writes.
             if (key !== null) clearSettledOptimistic(client, key);
             setStream(key === null ? nextStream : applyOptimistic(client, key, nextStream));
@@ -222,8 +238,17 @@ export function useStream(
 
   // Handle polling with visibility awareness
   useEffect(() => {
-    // Skip during SSR or when polling is disabled
-    if (typeof window === 'undefined' || !pollMs || pollMs <= 0 || !client || id === null) {
+    // Skip during SSR, when polling is disabled, and once the stream is final:
+    // a cancelled or completed stream cannot vest further, so another read
+    // would only return the same values. `refresh()` still reads on demand.
+    if (
+      typeof window === 'undefined' ||
+      !pollMs ||
+      pollMs <= 0 ||
+      !client ||
+      id === null ||
+      settled
+    ) {
       setIsPolling(false);
       return;
     }
@@ -278,7 +303,7 @@ export function useStream(
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [pollMs, refresh, client, id]);
+  }, [pollMs, refresh, client, id, settled]);
 
   return { stream, claimable, loading, error, isStale, isPolling, lastUpdatedAt, refresh };
 }

@@ -54,6 +54,10 @@ export type {
   ToastVariant,
 } from './toast';
 export { DataTable } from './DataTable';
+export { CopyButton } from './CopyButton';
+export { InlineCode, middleTruncate } from './InlineCode';
+export type { InlineCodeProps } from './InlineCode';
+export type { CopyButtonProps, CopyButtonState } from './CopyButton';
 export type { DataTableColumn, DataTableProps, DataTableSort, SortDirection } from './DataTable';
 export { Popover, Tooltip } from './overlays';
 export type { OverlayAlign, OverlaySide, PopoverProps, TooltipProps } from './overlays';
