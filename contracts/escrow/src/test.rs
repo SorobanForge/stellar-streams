@@ -2,7 +2,10 @@
 #![allow(elided_lifetimes_in_paths, mismatched_lifetime_syntaxes)]
 use super::*;
 use soroban_sdk::{
-    testutils::{storage::Instance as _, Events as _, Ledger},
+    testutils::{
+        storage::{Instance as _, Persistent as _},
+        Events as _, Ledger,
+    },
     vec, Env, Event, IntoVal, TryIntoVal,
 };
 
@@ -14,6 +17,41 @@ use support::{
 
 fn register(env: &Env) -> EscrowContractClient<'_> {
     EscrowContractClient::new(env, &env.register(EscrowContract, ()))
+}
+
+fn escrow_ttl(env: &Env, client: &EscrowContractClient, id: u64) -> u32 {
+    env.as_contract(&client.address, || env.storage().persistent().get_ttl(&DataKey::Escrow(id)))
+}
+
+#[test]
+fn test_get_escrows_preserves_order_handles_missing_and_empty_ids_and_bumps_found_ttls() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    let client = register(&env);
+
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &100, &1000);
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &200, &1000);
+
+    let sequence = env.ledger().sequence();
+    env.ledger().set_sequence_number(sequence + BUMP_LIMIT - BUMP_THRESHOLD + 1);
+    let first_ttl_before = escrow_ttl(&env, &client, 1);
+    let second_ttl_before = escrow_ttl(&env, &client, 2);
+    assert!(first_ttl_before <= BUMP_THRESHOLD);
+    assert!(second_ttl_before <= BUMP_THRESHOLD);
+
+    let results = client.get_escrows(&Vec::from_array(&env, [2, 999, 1]));
+    assert_eq!(results.len(), 3);
+    assert_eq!(results.get(0).unwrap().unwrap().id, 2);
+    assert!(results.get(1).unwrap().is_none());
+    assert_eq!(results.get(2).unwrap().unwrap().id, 1);
+    assert!(escrow_ttl(&env, &client, 1) > first_ttl_before);
+    assert!(escrow_ttl(&env, &client, 2) > second_ttl_before);
+
+    assert!(client.get_escrows(&Vec::new(&env)).is_empty());
 }
 
 #[test]
@@ -323,6 +361,36 @@ fn test_escrow_invalid_state_transitions() {
     // Try to refund already released escrow -> should fail
     let res3 = client.try_refund_escrow(&1, &arbiter);
     assert_eq!(res3, Err(Ok(EscrowError::AlreadyFinalized)));
+    assert_eq!(token.balance(&payer), 500);
+    assert_eq!(token.balance(&payee), 500);
+    assert_eq!(token.balance(&client.address), 0);
+}
+
+#[test]
+fn test_release_after_refund_is_rejected_without_moving_tokens() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    token.mint(&payer, 1000);
+    let client = register(&env);
+
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.fund_escrow(&1);
+    client.refund_escrow(&1, &payee);
+
+    assert_eq!(client.get_escrow(&1).unwrap().status, EscrowStatus::Refunded);
+    assert_eq!(token.balance(&payer), 1000);
+    assert_eq!(token.balance(&payee), 0);
+    assert_eq!(token.balance(&client.address), 0);
+
+    assert_eq!(client.try_release_escrow(&1, &payer), Err(Ok(EscrowError::AlreadyFinalized)),);
+    assert_eq!(token.balance(&payer), 1000);
+    assert_eq!(token.balance(&payee), 0);
+    assert_eq!(token.balance(&client.address), 0);
+    assert_eq!(client.get_escrow(&1).unwrap().status, EscrowStatus::Refunded);
 }
 
 #[test]
@@ -721,6 +789,7 @@ fn test_milestones_release_each_once_in_order() {
 
     client.release_milestone(&1, &0, &arbiter);
     assert_eq!(token.balance(&payee), 400);
+    assert_eq!(token.balance(&client.address), 600);
     assert_eq!(client.get_escrow(&1).unwrap().status, EscrowStatus::Funded);
     assert!(client.is_milestone_released(&1, &0));
     assert!(!client.is_milestone_released(&1, &1));
@@ -729,10 +798,14 @@ fn test_milestones_release_each_once_in_order() {
         client.try_release_milestone(&1, &0, &arbiter),
         Err(Ok(EscrowError::MilestoneAlreadyReleased))
     );
+    assert_eq!(token.balance(&payee), 400);
+    assert_eq!(token.balance(&client.address), 600);
     assert_eq!(
         client.try_release_milestone(&1, &2, &arbiter),
         Err(Ok(EscrowError::MilestoneIndexOutOfRange))
     );
+    assert_eq!(token.balance(&payee), 400);
+    assert_eq!(token.balance(&client.address), 600);
     assert_eq!(
         client.try_release_escrow(&1, &arbiter),
         Err(Ok(EscrowError::InvalidStateTransition))

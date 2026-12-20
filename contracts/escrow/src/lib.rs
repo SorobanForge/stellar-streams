@@ -532,6 +532,21 @@ impl EscrowContract {
         env.storage().persistent().get(&key)
     }
 
+    /// Read several escrow records in request order. Missing ids map to `None`.
+    /// Every found record gets the same TTL maintenance as `get_escrow`.
+    pub fn get_escrows(env: Env, ids: Vec<u64>) -> Vec<Option<Escrow>> {
+        let mut escrows = Vec::new(&env);
+        for id in ids.iter() {
+            let key = DataKey::Escrow(id);
+            let escrow = env.storage().persistent().get(&key);
+            if escrow.is_some() {
+                env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
+            }
+            escrows.push_back(escrow);
+        }
+        escrows
+    }
+
     /// The id that will be assigned to the next escrow.
     pub fn next_escrow_id(env: Env) -> u64 {
         env.storage().instance().get(&DataKey::NextId).unwrap_or(1)
