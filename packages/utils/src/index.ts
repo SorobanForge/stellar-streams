@@ -42,6 +42,62 @@ export function formatAddress(address: string, chars = 4): string {
   return `${address.slice(0, chars)}...${address.slice(-chars)}`;
 }
 
+const MAX_NUMBER_FORMATTER_CACHE_SIZE = 256;
+const numberFormatterCache = new Map<string, Intl.NumberFormat>();
+
+function numberFormatterCacheKey(
+  locale?: string | readonly string[],
+  options?: Intl.NumberFormatOptions,
+): string {
+  const localeKey =
+    locale === undefined ? '' : typeof locale === 'string' ? locale : locale.join(',');
+  if (!options) return localeKey;
+
+  const entries = Object.entries(options)
+    .filter(([, value]) => value !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (entries.length === 0) return localeKey;
+
+  return `${localeKey}|${JSON.stringify(entries)}`;
+}
+
+/**
+ * Returns a memoized `Intl.NumberFormat` instance for the given `locale` and
+ * `options` pair. Repeated table cell renders with the same locale/options
+ * reuse one formatter instead of constructing a new instance per cell.
+ */
+export function getNumberFormatter(
+  locale?: string | readonly string[],
+  options?: Intl.NumberFormatOptions,
+): Intl.NumberFormat {
+  const key = numberFormatterCacheKey(locale, options);
+  const cached = numberFormatterCache.get(key);
+  if (cached) return cached;
+
+  const normalizedLocale =
+    locale === undefined ? undefined : typeof locale === 'string' ? locale : [...locale];
+  const formatter = new Intl.NumberFormat(normalizedLocale, options);
+  if (numberFormatterCache.size >= MAX_NUMBER_FORMATTER_CACHE_SIZE) {
+    const oldestKey = numberFormatterCache.keys().next().value;
+    if (oldestKey !== undefined) numberFormatterCache.delete(oldestKey);
+  }
+  numberFormatterCache.set(key, formatter);
+  return formatter;
+}
+
+/**
+ * Formats a number or bigint using a memoized `Intl.NumberFormat` for the
+ * given `locale` and `options` pair. Output is byte-identical to
+ * `new Intl.NumberFormat(locale, options).format(value)`.
+ */
+export function formatLocaleNumber(
+  value: number | bigint,
+  locale?: string | readonly string[],
+  options?: Intl.NumberFormatOptions,
+): string {
+  return getNumberFormatter(locale, options).format(value);
+}
+
 function assertDecimals(decimals: number): void {
   // SEP-41 `decimals()` is a u32; i128 holds at most 38 significant digits.
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 38) {

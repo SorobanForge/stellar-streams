@@ -1,5 +1,5 @@
 import { bench, describe } from 'vitest';
-import { XLM_DECIMALS, parseTokenAmount, parseXlmToStroops } from './index';
+import { XLM_DECIMALS, formatLocaleNumber, parseTokenAmount, parseXlmToStroops } from './index';
 
 /**
  * Benchmarks for the amount-parsing path. Run with:
@@ -64,5 +64,30 @@ describe('parseTokenAmount', () => {
 
   bench('legacy (18 decimals)', () => {
     for (const input of INPUTS) legacyParseTokenAmount(input, 18);
+  });
+});
+
+/** Simulated table cells formatted with the same locale and options pair. */
+const TABLE_CELLS = [0, 12.5, 100, 1_234.567, 98_765.43, 1_000_000, 42.125, 0.0001];
+const TABLE_OPTIONS: Intl.NumberFormatOptions = {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+};
+
+function legacyFormatLocaleNumber(
+  value: number | bigint,
+  locale?: string,
+  options?: Intl.NumberFormatOptions,
+): string {
+  return new Intl.NumberFormat(locale, options).format(value);
+}
+
+describe('formatLocaleNumber (table cell rendering)', () => {
+  bench('current (memoized Intl.NumberFormat)', () => {
+    for (const cell of TABLE_CELLS) formatLocaleNumber(cell, 'en-US', TABLE_OPTIONS);
+  });
+
+  bench('legacy (new Intl.NumberFormat per cell)', () => {
+    for (const cell of TABLE_CELLS) legacyFormatLocaleNumber(cell, 'en-US', TABLE_OPTIONS);
   });
 });
