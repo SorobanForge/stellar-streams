@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { StreamsClient } from '@stellar-starter-kit/sdk';
-import type { CreateStreamParams, Stream, StreamConfig } from '@stellar-starter-kit/types';
+import type { StreamsClient, WriteOptions } from '@stellar-starter-kit/sdk';
+import {
+  getStreamStatus,
+  type CreateStreamParams,
+  type Stream,
+  type StreamConfig,
+  type StreamStatus,
+} from '@stellar-starter-kit/types';
 import { dedupeRequest } from './request-cache.js';
 import { useContractMutation, type MutationOptions, type MutationResult } from './mutation.js';
 import {
