@@ -441,6 +441,59 @@ fn test_distribute_extends_split_ttl() {
     assert_eq!(token.balance(&a), 200);
 }
 
+#[test]
+fn test_get_splits_preserves_order_handles_missing_and_bumps_each_ttl() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| {
+        l.min_persistent_entry_ttl = 600_000;
+        l.max_entry_ttl = 3_000_000;
+    });
+    let client = register(&env);
+    let creator = account(&env);
+    let recipient1 = account(&env);
+    let recipient2 = account(&env);
+    let id1 = client.create_split(&creator, &vec![&env, recipient1], &vec![&env, 2u32]);
+    let id2 = client.create_split(&creator, &vec![&env, recipient2], &vec![&env, 3u32]);
+
+    env.ledger().with_mut(|l| l.sequence_number = 590_000);
+    let before = env.as_contract(&client.address, || {
+        (
+            env.storage().persistent().get_ttl(&DataKey::Split(id1)),
+            env.storage().persistent().get_ttl(&DataKey::Split(id2)),
+        )
+    });
+    assert_eq!(before, (9_999, 9_999));
+
+    let empty: Vec<u64> = Vec::new(&env);
+    assert!(client.get_splits(&empty).is_empty());
+    let after_empty = env.as_contract(&client.address, || {
+        (
+            env.storage().persistent().get_ttl(&DataKey::Split(id1)),
+            env.storage().persistent().get_ttl(&DataKey::Split(id2)),
+        )
+    });
+    assert_eq!(after_empty, before);
+
+    let instance_ttl_before =
+        env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    let ids = Vec::from_array(&env, [id2, 9999, id1]);
+    let results = client.get_splits(&ids);
+    assert_eq!(results.get(0).unwrap().map(|split| split.id), Some(id2));
+    assert_eq!(results.get(1).unwrap(), None);
+    assert_eq!(results.get(2).unwrap().map(|split| split.id), Some(id1));
+    let after = env.as_contract(&client.address, || {
+        (
+            env.storage().persistent().get_ttl(&DataKey::Split(id1)),
+            env.storage().persistent().get_ttl(&DataKey::Split(id2)),
+        )
+    });
+    assert!(after.0 > before.0 && after.1 > before.1);
+    let instance_ttl_after =
+        env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    assert_eq!(instance_ttl_after, instance_ttl_before);
+}
+
 /// A 75 / 25 split and a payer holding 2000 [`HostileToken`]s.
 ///
 /// Non-root auth is allowed so a reentrant call would clear `require_auth`:

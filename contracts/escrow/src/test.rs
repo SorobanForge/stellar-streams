@@ -789,6 +789,7 @@ fn test_milestones_release_each_once_in_order() {
 
     client.release_milestone(&1, &0, &arbiter);
     assert_eq!(token.balance(&payee), 400);
+    assert_eq!(token.balance(&client.address), 600);
     assert_eq!(client.get_escrow(&1).unwrap().status, EscrowStatus::Funded);
     assert!(client.is_milestone_released(&1, &0));
     assert!(!client.is_milestone_released(&1, &1));
@@ -797,10 +798,14 @@ fn test_milestones_release_each_once_in_order() {
         client.try_release_milestone(&1, &0, &arbiter),
         Err(Ok(EscrowError::MilestoneAlreadyReleased))
     );
+    assert_eq!(token.balance(&payee), 400);
+    assert_eq!(token.balance(&client.address), 600);
     assert_eq!(
         client.try_release_milestone(&1, &2, &arbiter),
         Err(Ok(EscrowError::MilestoneIndexOutOfRange))
     );
+    assert_eq!(token.balance(&payee), 400);
+    assert_eq!(token.balance(&client.address), 600);
     assert_eq!(
         client.try_release_escrow(&1, &arbiter),
         Err(Ok(EscrowError::InvalidStateTransition))
