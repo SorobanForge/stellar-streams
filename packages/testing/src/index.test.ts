@@ -18,7 +18,7 @@ import {
   streamFixture,
   streamScVal,
 } from './fixtures';
-import { createFakeTransport } from './transport';
+import { contractErrorEvent, createFakeTransport, simulationError } from './transport';
 
 function nextStreamIdTx() {
   return new TransactionBuilder(new Account(PUBLIC_KEY, '1'), {
@@ -89,6 +89,81 @@ describe('createFakeTransport', () => {
 
     transport.restore();
     expect(vi.isMockFunction(SorobanRpc.Server.prototype.getAccount)).toBe(false);
+  });
+
+  describe('failure injection', () => {
+    it('rejects with the timeout error when a timeout is forced', async () => {
+      const transport = createFakeTransport();
+      transport.failWithTimeout();
+
+      await expect(server().getAccount(PUBLIC_KEY)).rejects.toMatchObject({
+        name: 'TimeoutError',
+        code: 'ETIMEDOUT',
+        message: 'RPC request timed out',
+      });
+      await expect(server().simulateTransaction(nextStreamIdTx())).rejects.toMatchObject({
+        name: 'TimeoutError',
+        code: 'ETIMEDOUT',
+      });
+
+      const customTimeout = new Error('custom 5s timeout');
+      transport.failWithTimeout(customTimeout);
+      await expect(server().sendTransaction(nextStreamIdTx())).rejects.toThrow(customTimeout);
+    });
+
+    it('returns a diagnostic response when a simulation error is forced', async () => {
+      const transport = createFakeTransport();
+      const diagnostic = contractErrorEvent(5, 'nothing to withdraw');
+      transport.failSimulation('Error(Contract, #5)', [diagnostic]);
+
+      const response = await server().simulateTransaction(nextStreamIdTx());
+      expect(SorobanRpc.Api.isSimulationError(response)).toBe(true);
+      if (!SorobanRpc.Api.isSimulationError(response)) throw new Error('expected simulation error');
+      expect(response.error).toBe('Error(Contract, #5)');
+      expect(response.events).toEqual([diagnostic]);
+    });
+
+    it('supports one-shot failure overrides without altering subsequent calls', async () => {
+      const transport = createFakeTransport();
+      transport.simulateTransaction.mockResolvedValueOnce(
+        simulationError('Error(Contract, #4)', [contractErrorEvent(4, 'stream not found')]),
+      );
+
+      const first = await server().simulateTransaction(nextStreamIdTx());
+      expect(SorobanRpc.Api.isSimulationError(first)).toBe(true);
+
+      const second = await server().simulateTransaction(nextStreamIdTx());
+      expect(SorobanRpc.Api.isSimulationError(second)).toBe(false);
+    });
+
+    it('resets the fake back to a healthy state after injected failures', async () => {
+      const transport = createFakeTransport({ accountSequence: '77', hash: 'healthy-hash' });
+
+      transport.failWithTimeout();
+      await expect(server().getAccount(PUBLIC_KEY)).rejects.toThrow('RPC request timed out');
+
+      transport.failSimulation('Error(Contract, #5)');
+      const failedSim = await server().simulateTransaction(nextStreamIdTx());
+      expect(SorobanRpc.Api.isSimulationError(failedSim)).toBe(true);
+      expect(transport.calls()).toBe(2);
+
+      transport.reset();
+      expect(transport.calls()).toBe(0);
+
+      const account = await server().getAccount(PUBLIC_KEY);
+      expect(account.sequenceNumber()).toBe('77');
+
+      const healthySim = await server().simulateTransaction(nextStreamIdTx());
+      expect(SorobanRpc.Api.isSimulationError(healthySim)).toBe(false);
+
+      await expect(server().sendTransaction(nextStreamIdTx())).resolves.toMatchObject({
+        status: 'PENDING',
+        hash: 'healthy-hash',
+      });
+      await expect(server().getTransaction('healthy-hash')).resolves.toMatchObject({
+        status: SorobanRpc.Api.GetTransactionStatus.SUCCESS,
+      });
+    });
   });
 });
 
