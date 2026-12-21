@@ -20,6 +20,8 @@ const live: Stream = {
   label: '',
   reference: '',
   cancelled: false,
+  pausedAt: null,
+  totalPaused: 0,
 };
 
 /** Advances the clock in steps, letting React commit between them as a browser would. */
