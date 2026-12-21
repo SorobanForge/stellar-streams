@@ -149,4 +149,46 @@ describe('source account cache', () => {
 
     expect(rpc.getAccount).toHaveBeenCalledTimes(2);
   });
+
+  it('uses an injected Account without fetching it, even for concurrent reads', async () => {
+    const client = makeClient({
+      transport: rpc,
+      sourceAccount: new Account(PUBLIC_KEY, '500'),
+    });
+
+    await Promise.all([client.claimable(1), client.getStream(1)]);
+
+    expect(rpc.getAccount).not.toHaveBeenCalled();
+    await client.withdraw(1);
+    const [tx] = rpc.prepareTransaction.mock.calls[0]!;
+    expect((tx as { sequence: string }).sequence).toBe('501');
+    expect(rpc.getAccount).not.toHaveBeenCalled();
+  });
+
+  it('accepts an account id and sequence number as the injected source account', async () => {
+    const client = makeClient({
+      transport: rpc,
+      sourceAccount: { accountId: PUBLIC_KEY, sequence: '42' },
+    });
+
+    await Promise.all([client.claimable(1), client.getStream(1)]);
+    await client.withdraw(1);
+
+    expect(rpc.getAccount).not.toHaveBeenCalled();
+    const [tx] = rpc.prepareTransaction.mock.calls[0]!;
+    expect((tx as { sequence: string }).sequence).toBe('43');
+  });
+
+  it('re-fetches after invalidateAccount() clears an injected source account', async () => {
+    const client = makeClient({
+      transport: rpc,
+      sourceAccount: new Account(PUBLIC_KEY, '500'),
+    });
+
+    await client.claimable(1);
+    client.invalidateAccount();
+    await client.claimable(1);
+
+    expect(rpc.getAccount).toHaveBeenCalledTimes(1);
+  });
 });

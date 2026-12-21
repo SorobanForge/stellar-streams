@@ -215,8 +215,10 @@ computeVestedAmount({ ...schedule, pausedAt: 250 }, 750); // 250n — accrual fr
 
 ### `computeProgressBps(schedule: VestingSchedule, now: number): number`
 
-How much of the stream has vested, in basis points (`0`–`10000`). Ignores the
-cliff — it reports linear progress between `startTime` and `endTime`.
+How much of the stream has vested, in basis points (`0`–`10000`). It follows
+the same linear curve as `computeVestedAmount` and folds out pause windows,
+while keeping the cliff ignored. Values are clamped to the inclusive range, so
+over-vested or negative inputs report `10000` or `0`.
 
 ```ts
 computeProgressBps(schedule, 1_700_000_000); // 0

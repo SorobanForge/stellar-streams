@@ -1,7 +1,13 @@
 #![cfg(test)]
 #![allow(elided_lifetimes_in_paths, mismatched_lifetime_syntaxes)]
 use super::*;
-use soroban_sdk::{testutils::Ledger, vec, Env, Event, IntoVal};
+use soroban_sdk::{
+    testutils::{
+        storage::{Instance as _, Persistent as _},
+        Ledger,
+    },
+    vec, Env, Event, IntoVal,
+};
 
 #[path = "../../test-support/test_support.rs"]
 mod support;

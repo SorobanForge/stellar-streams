@@ -92,6 +92,9 @@ export function Input({
   error,
   variant,
   id,
+  disabled,
+  onChange,
+  onClick,
   'aria-invalid': ariaInvalid,
   ...props
 }: InputProps) {
@@ -110,8 +113,18 @@ export function Input({
       <input
         {...props}
         id={inputId}
+        disabled={disabled}
+        onChange={(event) => {
+          if (disabled) return;
+          onChange?.(event);
+        }}
+        onClick={(event) => {
+          if (disabled) return;
+          onClick?.(event);
+        }}
         aria-label={typeof label === 'string' ? label : undefined}
         aria-invalid={invalid || undefined}
+        aria-disabled={disabled || undefined}
         className={cn(fieldBase, fieldVariants[resolvedVariant], fieldSizes.md, className)}
       />
       {error ? (
@@ -120,6 +133,90 @@ export function Input({
         </span>
       ) : null}
     </label>
+  );
+}
+
+export interface FormFieldChildProps {
+  id: string;
+  'aria-describedby': string | undefined;
+  'aria-invalid': boolean | undefined;
+}
+
+export interface FormFieldProps {
+  /** Visible label associated with the control. */
+  label: React.ReactNode;
+  /** Control id. Generated when omitted. */
+  id?: string;
+  /** Optional help text announced through `aria-describedby`. */
+  hint?: React.ReactNode;
+  /** Optional error text announced through `role="alert"`. */
+  error?: string;
+  className?: string;
+  /**
+   * A single control element (cloned with the wiring props) or a render prop
+   * that receives `id`, `aria-describedby` and `aria-invalid`.
+   */
+  children: React.ReactNode | ((props: FormFieldChildProps) => React.ReactNode);
+}
+
+/**
+ * Shared label, hint and error wrapper for form controls.
+ *
+ * It wires `htmlFor`/`id`, links the hint and error with `aria-describedby`
+ * and exposes errors as an alert so assistive technology announces them when
+ * they appear.
+ */
+export function FormField({ label, id, hint, error, className, children }: FormFieldProps) {
+  const reactId = React.useId();
+  const fieldId = id ?? `field-${reactId}`;
+  const hintId = hint ? `${fieldId}-hint` : undefined;
+  const errorId = error ? `${fieldId}-error` : undefined;
+  const describedBy = [hintId, errorId].filter(Boolean).join(' ') || undefined;
+  const controlProps: FormFieldChildProps = {
+    id: fieldId,
+    'aria-describedby': describedBy,
+    'aria-invalid': error ? true : undefined,
+  };
+
+  let control: React.ReactNode;
+  if (typeof children === 'function') {
+    control = children(controlProps);
+  } else if (React.isValidElement<Record<string, unknown>>(children)) {
+    const childProps = children.props;
+    const childDescribedBy = childProps['aria-describedby'];
+    control = React.cloneElement(children, {
+      id: childProps.id ?? fieldId,
+      'aria-describedby': [childDescribedBy, describedBy].filter(Boolean).join(' ') || undefined,
+      'aria-invalid': childProps['aria-invalid'] ?? controlProps['aria-invalid'],
+    });
+  } else {
+    control = children;
+  }
+
+  return (
+    <div className={cn('block', className)}>
+      <label
+        htmlFor={fieldId}
+        className="text-muted-foreground mb-2 block text-xs font-semibold tracking-wider uppercase"
+      >
+        {label}
+      </label>
+      {control}
+      {hint ? (
+        <span id={hintId} className="text-muted-foreground mt-1.5 block text-xs">
+          {hint}
+        </span>
+      ) : null}
+      {error ? (
+        <span
+          id={errorId}
+          role="alert"
+          className="mt-1.5 block text-xs text-rose-600 dark:text-rose-400"
+        >
+          {error}
+        </span>
+      ) : null}
+    </div>
   );
 }
 
@@ -198,6 +295,7 @@ export function NumberInput({
   onValueChange,
   onChange,
   decimals,
+  disabled,
   'aria-invalid': ariaInvalid,
   ...props
 }: NumberInputProps) {
@@ -211,6 +309,7 @@ export function NumberInput({
     id ?? (typeof label === 'string' ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
 
   const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (disabled) return;
     const next = sanitizeNumberInput(event.target.value, decimals);
     if (!isControlled) setInternalValue(next);
     onValueChange?.(next);
@@ -230,9 +329,11 @@ export function NumberInput({
         type="text"
         inputMode="decimal"
         value={displayValue}
+        disabled={disabled}
         onChange={handleChange}
         aria-label={typeof label === 'string' ? label : undefined}
         aria-invalid={invalid || undefined}
+        aria-disabled={disabled || undefined}
         className={cn(
           fieldBase,
           fieldVariants[invalid ? 'error' : 'default'],
@@ -492,6 +593,7 @@ export function Select({
           open && activeIndex >= 0 ? `${selectId}-option-${activeIndex}` : undefined
         }
         aria-invalid={invalid || undefined}
+        aria-disabled={disabled || undefined}
         disabled={disabled}
         onClick={(event) => {
           onClick?.(event);
