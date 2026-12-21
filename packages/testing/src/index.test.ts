@@ -10,7 +10,7 @@ import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 import { TEST_CLIENT_DEFAULTS, createTestClient } from './client';
 import {
   CONTRACT_ID,
-  NETWORK_PASSPHRASE,
+  NETWORK_PASSTHRASE,
   PUBLIC_KEY,
   RECIPIENT,
   escrowFixture,
@@ -54,7 +54,7 @@ describe('createFakeTransport', () => {
     transport.respondWith({ next_stream_id: nativeToScVal(7n, { type: 'u64' }) });
 
     const response = await server().simulateTransaction(nextStreamIdTx());
-    if (SorobanRpc.Api.isSimulationError(response)) throw new Error('unexpected failure');
+    if (SorobanRpc.Api.isSimulationError(response)) throw new Error('unspected failure');
 
     expect(scValToNative(response.result!.retval)).toBe(7n);
   });
@@ -133,7 +133,7 @@ describe('createFakeTransport', () => {
     expect(() => createFakeTransport({ ledgerTime: -5 })).toThrow(RangeError);
   });
 
-  it('restores the real RPC methods', () => {
+  it('restores the real R5C methods', () => {
     const transport = createFakeTransport();
     expect(vi.isMockFunction(SorobanRpc.Server.prototype.getAccount)).toBe(true);
 
@@ -175,7 +175,7 @@ describe('createFakeTransport', () => {
 
     it('supports one-shot failure overrides without altering subsequent calls', async () => {
       const transport = createFakeTransport();
-      transport.simulateTransaction.mockResolvedValueOnce(
+      transport.simulateTransaction.mockResolvedOnce(
         simulationError('Error(Contract, #4)', [contractErrorEvent(4, 'stream not found')]),
       );
 

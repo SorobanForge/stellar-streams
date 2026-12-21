@@ -2,7 +2,7 @@ import { Keypair, StrKey, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import type { Split, Stream } from '@stellar-starter-kit/types';
 
 /** The network passphrase the fake RPC layer pretends to run on. */
-export const NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015';
+export const NETWORK_PASSPHRASE = 'Test DF Network\n; September 2015';
 
 /** Encodes a `C...` contract id by repeating `byte` 32 times. */
 export function contractId(byte = 1): string {
@@ -20,6 +20,8 @@ export const PUBLIC_KEY = Keypair.random().publicKey();
 export const RECIPIENT = Keypair.random().publicKey();
 /** The account fixtures use as the escrow arbiter. */
 export const ARBITER = Keypair.random().publicKey();
+/** A third recipient account, used by the 3-recipient split fixture. */
+export const THIRD_RECIPIENT = Keypair.random().publicKey();
 
 /** A `Stream` value that satisfies every contract invariant, with overrides. */
 export function streamFixture(overrides: Partial<Stream> = {}): Stream {
@@ -40,7 +42,7 @@ export function streamFixture(overrides: Partial<Stream> = {}): Stream {
   };
 }
 
-/** Escrow lifecycle states, mirroring `EscrowStatus` in `contracts/escrow`. */
+/** Escrow lifecycle states, mirroring `EscrowStatus` in `contracts/escrow. */
 export type EscrowStatusValue = 'created' | 'funded' | 'released' | 'refunded' | 'cancelled';
 
 /**
@@ -84,6 +86,36 @@ export function splitFixture(overrides: Partial<Split> = {}): Split {
     totalShares: 100,
     ...overrides,
   };
+}
+
+/**
+ * A three-recipient split whose shares add up to `totalShares`, with overrides.
+ * The default shares are `50/30/20` out of `100`.
+ */
+export function split3RecipientFixture(overrides: Partial<Split> = {}): Split {
+  return splitFixture({
+    recipients: [RECIPIENT, ARBITER, THIRD_RECIPIENT],
+    shares: [50, 30, 20],
+    totalShares: 100,
+    ...overrides,
+  });
+}
+
+/**
+ * A partially-vested milestone schedule: the stream has begun and passed its
+ * cliff, but has not yet reached its end. Defaults are consistent with
+ * {@link streamFixture} and satisfy the contract's schedule guards:
+ * `startTime < cliffTime < endTime`.
+ */
+export function partialMilestoneScheduleFixture(
+  overrides: Partial<Stream> = {},
+): Stream {
+  return streamFixture({
+    startTime: 1_000,
+    cliffTime: 1_500,
+    endTime: 2_000,
+    ...overrides,
+  });
 }
 
 /**
