@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   formatAddress,
+  shortAddress,
   formatLocaleNumber,
   formatStroopsToXlm,
   getNumberFormatter,
@@ -100,6 +101,42 @@ describe('formatAddress', () => {
 
   it('returns short values unchanged', () => {
     expect(formatAddress('GD3W')).toBe('GD3W');
+  });
+});
+
+describe('shortAddress', () => {
+  const ACCOUNT = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+  const CONTRACT = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+
+  it('shortens a standard account address to GABC...WXYZ', () => {
+    expect(shortAddress(ACCOUNT)).toBe('GA5Z...KZVN');
+  });
+
+  it('shortens a contract id to GABC...WXYZ', () => {
+    expect(shortAddress(CONTRACT)).toBe('CDLZ...CYSC');
+  });
+
+  it('honors custom head and tail lengths', () => {
+    expect(shortAddress(ACCOUNT, 6, 6)).toBe('GA5ZSE...K4KZVN');
+    expect(shortAddress(ACCOUNT, 2, 2)).toBe('GA...VN');
+  });
+
+  it('returns values shorter than head + tail unchanged', () => {
+    expect(shortAddress('GABC')).toBe('GABC');
+    expect(shortAddress('GABCD')).toBe('GABCD');
+  });
+
+  it('returns non-address strings unchanged when too short to truncate', () => {
+    expect(shortAddress('hello')).toBe('hello');
+    expect(shortAddress('')).toBe('');
+  });
+
+  it('truncates a long non-address string without validating it', () => {
+    expect(shortAddress('not-an-address-string')).toBe('not-...ring');
+  });
+
+  it('omits the tail when tail is zero', () => {
+    expect(shortAddress(ACCOUNT, 8, 0)).toBe('GA5ZSEJY...');
   });
 });
 

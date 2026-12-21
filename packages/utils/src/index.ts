@@ -42,6 +42,13 @@ export function formatAddress(address: string, chars = 4): string {
   return `${address.slice(0, chars)}...${address.slice(-chars)}`;
 }
 
+/** Shortens an address or id for display (e.g. `GABC...WXYZ`). */
+export function shortAddress(address: string, head = 4, tail = 4): string {
+  if (!address || address.length <= head + tail + 3) return address;
+  const end = tail > 0 ? address.slice(-tail) : '';
+  return `${address.slice(0, head)}...${end}`;
+}
+
 const MAX_NUMBER_FORMATTER_CACHE_SIZE = 256;
 const numberFormatterCache = new Map<string, Intl.NumberFormat>();
 

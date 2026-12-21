@@ -7,6 +7,7 @@ import { EscrowClient } from '@stellar-starter-kit/contracts';
 import { EscrowClient as EscrowSdkClient } from '@stellar-starter-kit/sdk';
 import { Footer } from '@stellar-starter-kit/ui';
 import type { EnvironmentConfig } from '@stellar-starter-kit/config';
+import { shortAddress } from '@stellar-starter-kit/utils';
 import { environmentConfig, environmentErrors } from '../../lib/environment';
 import ConfigurationError from '../../components/ConfigurationError';
 import { AppHeader } from '../../components/AppHeader';
@@ -441,8 +442,7 @@ function EscrowDemo({ config }: { config: EnvironmentConfig }) {
                       <>
                         <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500"></span>
                         <span className="text-muted-foreground font-mono">
-                          {activeAddress?.substring(0, 8)}...
-                          {activeAddress?.substring(activeAddress.length - 8)} ({activeProvider})
+                          {shortAddress(activeAddress ?? '', 8, 8)} ({activeProvider})
                         </span>
                         {activeAddress ? (
                           <CopyButton value={activeAddress} label="wallet address" />

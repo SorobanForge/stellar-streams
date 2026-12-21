@@ -46,7 +46,7 @@ import {
   useTopUpStream,
   useWithdrawStream,
 } from '@stellar-starter-kit/hooks';
-import { getStreamMetrics, type Stream } from '@stellar-starter-kit/types';
+import { getStreamMetrics, type ContractId, type Stream } from '@stellar-starter-kit/types';
 import {
   formatAddress,
   parseTokenAmount,
@@ -267,7 +267,9 @@ export function StreamsDashboard({
         setStream(found);
         setContractClaimable(found ? await client.claimable(id).catch(() => 0n) : 0n);
         // Amounts are in the token's smallest unit; read its decimals to display them.
-        setStreamToken(found ? await client.getTokenMetadata(found.token).catch(() => null) : null);
+        setStreamToken(
+          found ? await client.getTokenMetadata(found.token as ContractId).catch(() => null) : null,
+        );
         // Fetch protocol config for feeBps
         const config = await client.getConfig().catch(() => null);
         setFeeBps(config ? config.feeBps : 0);
@@ -453,11 +455,11 @@ export function StreamsDashboard({
         return;
       }
 
-      const { decimals } = await client.getTokenMetadata(token.trim());
+      const { decimals } = await client.getTokenMetadata(token.trim() as ContractId);
       await createStream.mutate({
         sender: activeAddress,
         recipient,
-        token: token.trim(),
+        token: token.trim() as ContractId,
         amount: parseTokenAmount(amount, decimals).toString(),
         startTime,
         endTime,
