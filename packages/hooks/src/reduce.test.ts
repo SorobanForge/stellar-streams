@@ -18,6 +18,8 @@ function makeStream(overrides: Partial<Stream> = {}): Stream {
     cancelled: false,
     label: '',
     reference: '',
+    pausedAt: null,
+    totalPaused: 0,
     ...overrides,
   };
 }

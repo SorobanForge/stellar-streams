@@ -30,6 +30,7 @@ import {
   Footer,
   Input,
   ProgressBar,
+  Select,
   Skeleton,
   StatusBadge,
   type DataTableColumn,
@@ -83,6 +84,14 @@ import {
 import { downloadCsv, exportStreamsToCsv, getStreamsCsvFilename } from '../../lib/stream-csv';
 import { formatStreamAmount } from '../../lib/stream-amount';
 import { parseStreamLookupId } from '../../lib/stream-lookup';
+import {
+  filterStreamsByStatus,
+  getStreamStatusFilterLabel,
+  parseStreamStatusFilter,
+  STREAM_STATUS_FILTERS,
+  type StreamStatusFilter,
+} from '../../lib/stream-status-filter';
+import { buildStreamShareUrl } from '../../lib/stream-share';
 
 // framer-motion stays out of the initial route bundle; the banner only loads
 // when an error/success message is shown.
@@ -310,6 +319,27 @@ export function StreamsDashboard({
   // does not loop back into a second load.
   const searchParams = useSearchParams();
   const urlId = searchParams.get('id');
+
+  // The status filter lives in `?status=` so a filtered table survives a
+  // refresh and can be shared. The value is also held in state because the
+  // URL is updated with `history.replaceState` (no navigation).
+  const urlStatus = searchParams.get('status');
+  const [statusFilter, setStatusFilter] = useState<StreamStatusFilter>(() =>
+    parseStreamStatusFilter(urlStatus),
+  );
+  useEffect(() => {
+    setStatusFilter(parseStreamStatusFilter(urlStatus));
+  }, [urlStatus]);
+
+  const handleStatusFilterChange = useCallback((next: StreamStatusFilter) => {
+    setStatusFilter(next);
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (next === 'all') url.searchParams.delete('status');
+    else url.searchParams.set('status', next);
+    window.history.replaceState(null, '', url);
+  }, []);
+
   const handledUrlId = useRef<string | null>(null);
   useEffect(() => {
     if (urlId === null || handledUrlId.current === urlId) return;
@@ -493,6 +523,16 @@ export function StreamsDashboard({
   const claimable = stream ? computeClaimable(stream, nowSeconds) : contractClaimable;
   const feeAmount = computeProtocolFee(claimable, feeBps ?? 0);
   const netAmount = claimable - feeAmount;
+
+  const streamShareUrl = stream
+    ? buildStreamShareUrl(
+        stream.id,
+        typeof window !== 'undefined' ? window.location.origin : undefined,
+      )
+    : '';
+  const filteredStreams = filterStreamsByStatus(loadedStreams, statusFilter, nowSeconds);
+  const isStatusFilterActive = statusFilter !== 'all';
+  const statusFilterLabel = getStreamStatusFilterLabel(statusFilter);
 
   const streamStatus = (item: Stream) =>
     item.cancelled ? 'cancelled' : getStreamMetrics(item, nowSeconds).status;
@@ -903,9 +943,22 @@ export function StreamsDashboard({
 
               {!loadingStream && stream && (
                 <div className="border-border bg-secondary/60 mt-6 space-y-4 rounded-xl border p-5 font-mono text-xs">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-foreground text-sm font-bold">Stream #{stream.id}</span>
-                    <StatusBadge status={status ?? 'unknown'} />
+                    <div className="flex items-center gap-2">
+                      <CopyButton
+                        value={streamShareUrl}
+                        label="stream link"
+                        onCopy={() => notify('success', 'Stream link copied to clipboard.')}
+                        onCopyError={() =>
+                          notify(
+                            'error',
+                            'Could not copy the stream link. Check your clipboard permissions and try again.',
+                          )
+                        }
+                      />
+                      <StatusBadge status={status ?? 'unknown'} />
+                    </div>
                   </div>
 
                   <ProgressBar value={progress / 100} label="Vested" />
@@ -1169,11 +1222,23 @@ export function StreamsDashboard({
               <h2 className="text-foreground text-xl font-bold">Streams</h2>
               <p className="text-muted-foreground mt-1 text-sm">
                 {isConnected
-                  ? `${loadedStreams.length} stream${loadedStreams.length === 1 ? '' : 's'} loaded`
+                  ? isStatusFilterActive
+                    ? `${filteredStreams.length} of ${loadedStreams.length} stream${loadedStreams.length === 1 ? '' : 's'} shown`
+                    : `${loadedStreams.length} stream${loadedStreams.length === 1 ? '' : 's'} loaded`
                   : 'Connect a wallet to view and export streams'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              <Select
+                options={STREAM_STATUS_FILTERS.map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                }))}
+                value={statusFilter}
+                onChange={(value) => handleStatusFilterChange(parseStreamStatusFilter(value))}
+                aria-label="Filter streams by status"
+                className="w-36"
+              />
               <Link
                 href="/streams/my"
                 className="border-border bg-card text-foreground hover:bg-secondary inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold transition"
@@ -1206,7 +1271,7 @@ export function StreamsDashboard({
                 : 'Streams for the connected wallet'
             }
             columns={streamColumns}
-            rows={loadedStreams}
+            rows={filteredStreams}
             getRowKey={(item) => item.id}
             loading={listingLoading}
             loadingState={
@@ -1217,8 +1282,23 @@ export function StreamsDashboard({
             }
             emptyState={
               isConnected ? (
-                <div className="rounded-2xl border border-slate-900 bg-slate-950/40 p-8 text-center">
-                  <p className="text-sm text-slate-400">No streams found for this address.</p>
+                <div className="space-y-3 rounded-2xl border border-slate-900 bg-slate-950/40 p-8 text-center">
+                  {loadedStreams.length > 0 && isStatusFilterActive ? (
+                    <>
+                      <p className="text-sm text-slate-400">
+                        No {statusFilterLabel.toLowerCase()} streams match this filter.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleStatusFilterChange('all')}
+                        className="text-xs font-semibold text-purple-400 underline transition hover:text-purple-300"
+                      >
+                        Show all streams
+                      </button>
+                    </>
+                  ) : (
+                    <p className="text-sm text-slate-400">No streams found for this address.</p>
+                  )}
                 </div>
               ) : null
             }

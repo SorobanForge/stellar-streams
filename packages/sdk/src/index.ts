@@ -125,6 +125,69 @@ export type WriteResultFor<O extends WriteOptions> = O extends { simulateOnly: t
   ? SimulationResult
   : WriteResult;
 
+/** A pre-fetched source account accepted by {@link StreamsClientOptions.sourceAccount}. */
+export type InjectedSourceAccount =
+  | Account
+  | {
+      /** Stellar account id (`G...`) of the source account. */
+      accountId: string;
+      /** Current sequence number, as a decimal string, number or bigint. */
+      sequence: string | number | bigint;
+    };
+
+/** Arguments for {@link waitForTransaction}. */
+export interface WaitForTransactionOptions {
+  /** Hash of the submitted transaction to wait for. */
+  hash: string;
+  /** Soroban RPC endpoint to poll for the transaction. */
+  rpcUrl: string;
+  /** Network passphrase the transaction was signed for. */
+  networkPassphrase: string;
+  /** Delay between confirmation polls in milliseconds. Defaults to 1s. */
+  pollIntervalMs?: number;
+  /** How long to wait for confirmation before timing out. Defaults to 30s. */
+  pollTimeoutMs?: number;
+  /** Cancels the wait; a pre-aborted signal polls nothing. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Wait for a transaction submitted elsewhere (another SDK, the CLI, or a
+ * wallet) to confirm, polling `getTransaction` with the same status handling
+ * and failure text as every client write.
+ *
+ * Resolves as soon as the transaction reports `SUCCESS`, rejects with the
+ * contract diagnostics when it reports `FAILED`, and rejects after
+ * `pollTimeoutMs` while it is still `NOT_FOUND`. A successful invoke also
+ * resolves with the contract's return value when the node reports one.
+ *
+ * @param options - Transaction hash, RPC endpoint, network passphrase and poll
+ *   timings or abort signal.
+ * @returns `{ hash }` once confirmed, plus `returnValue` when the node reports one.
+ * @throws Error when the transaction failed or polling timed out.
+ * @example
+ * ```typescript
+ * import { waitForTransaction } from '@stellar-starter-kit/sdk';
+ *
+ * const confirmed = await waitForTransaction({
+ *   hash,
+ *   rpcUrl: 'https://soroban-testnet.stellar.org',
+ *   networkPassphrase: 'Test SDF Network ; September 2015',
+ * });
+ * console.log(`confirmed ${confirmed.hash}`);
+ * ```
+ */
+export async function waitForTransaction(
+  options: WaitForTransactionOptions,
+): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
+  const transport = new SorobanRpc.Server(options.rpcUrl) as StreamsTransport;
+  return pollTransaction(transport, options.hash, {
+    pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
+    pollTimeoutMs: options.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS,
+    signal: options.signal,
+  });
+}
+
 /**
  * Options for constructing a {@link StreamsClient}: where the `stream`
  * contract lives, how to reach Soroban RPC, and which account signs writes.
@@ -186,6 +249,26 @@ export interface StreamsClientOptions {
   networkPassphrase: string;
   /** Connected account used as the source/simulation account. */
   publicKey?: string;
+  /**
+   * Pre-fetched source account, skipping the client's initial `getAccount`
+   * round trip. Accepts a `@stellar/stellar-sdk` `Account` or an account id
+   * plus its current sequence number. The value seeds the client's account
+   * cache; `invalidateAccount()` drops it and the next call fetches the account
+   * from RPC again.
+   *
+   * @example
+   * ```typescript
+   * const client = new StreamsClient({
+   *   contractId,
+   *   rpcUrl,
+   *   networkPassphrase,
+   *   publicKey: accountId,
+   *   signTransaction,
+   *   sourceAccount: new Account(accountId, '42'),
+   * });
+   * ```
+   */
+  sourceAccount?: InjectedSourceAccount;
   /** Signer provided by the wallet layer. Required for state-changing calls. */
   signTransaction?: (
     xdr: string,
@@ -911,8 +994,11 @@ export type SplitErrorCode =
   | 'RecipientIndexOutOfBounds'
   | 'InvalidStateTransition';
 
-/** The splits contract's numeric codes, kept in sync with `SplitError`. */
-const SPLIT_ERROR_CODES: Record<number, SplitErrorCode> = {
+/**
+ * The splits contract's numeric codes, kept in sync with `SplitError`. Every
+ * discriminant in `contracts/splits/src/lib.rs` has an entry.
+ */
+export const SPLIT_ERROR_CODES: Record<number, SplitErrorCode> = {
   1: 'EmptyRecipients',
   2: 'LengthMismatch',
   3: 'InvalidShares',
@@ -1360,6 +1446,10 @@ abstract class SorobanClient {
       );
     }
     this.transport = this.rpc;
+    if (options.sourceAccount !== undefined) {
+      const injected = injectedAccount(options.sourceAccount);
+      this.account = Promise.resolve(injected);
+    }
   }
 
   /**
@@ -1755,32 +1845,15 @@ abstract class SorobanClient {
    * only truthful source for values the caller cannot predict, such as the ids
    * allocated by `create_streams`.
    */
-  private async poll(
+  private poll(
     hash: string,
     signal?: AbortSignal,
   ): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
-    const startedAt = Date.now();
-    for (;;) {
-      throwIfAborted(signal);
-      const result = await this.transport.getTransaction(hash);
-      if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
-        return { hash, returnValue: result.returnValue };
-      }
-      if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
-        throw new Error(
-          `Transaction ${hash} failed: ${describeTransactionResult(result.resultXdr)}` +
-            describeDiagnostics(result.diagnosticEventsXdr),
-        );
-      }
-      // NOT_FOUND: not yet included in a ledger.
-      const elapsed = Date.now() - startedAt;
-      if (elapsed + this.pollIntervalMs > this.pollTimeoutMs) {
-        throw new Error(
-          `Timed out waiting for transaction ${hash} after ${formatElapsed(elapsed)}; it may still land, check the hash on an explorer.`,
-        );
-      }
-      await sleep(this.pollIntervalMs, signal);
-    }
+    return pollTransaction(this.transport, hash, {
+      pollIntervalMs: this.pollIntervalMs,
+      pollTimeoutMs: this.pollTimeoutMs,
+      signal,
+    });
   }
 
   /**
@@ -2292,6 +2365,68 @@ export class StreamsClient extends SorobanClient {
       streams.push(...batch.filter((stream): stream is Stream => stream !== null));
     }
     return { streams, cursor: nextCursor };
+  }
+
+  /**
+   * Yield every stream matching `options` page by page. Each iteration calls
+   * {@link listStreams} with the cursor returned by the previous page, until a
+   * page has no streams, the cursor stops advancing, or `signal` aborts. The
+   * first page honors the ledger window (`startLedger`/`endLedger`/`maxLedgers`)
+   * and every page keeps `pageSize` and `maxLedgers`.
+   *
+   * @param options - Same filters as {@link listStreams}, including `signal`.
+   * @returns An async generator of matching streams in ledger order.
+   * @throws Error when any page's arguments are invalid.
+   * @throws InvalidCursorError when a cursor is not an RPC paging token.
+   * @throws StreamsError when a matched stream cannot be read.
+   * @example
+   * ```typescript
+   * const controller = new AbortController();
+   * for await (const stream of client.iterateStreams({
+   *   address,
+   *   maxLedgers: 500,
+   *   pageSize: 50,
+   *   signal: controller.signal,
+   * })) {
+   *   console.log(stream.id, stream.recipient);
+   * }
+   * ```
+   */
+  async *iterateStreams(options: ListStreamsOptions): AsyncGenerator<Stream, void, void> {
+    const signal = options.signal;
+    let cursor = options.cursor;
+    const seenCursors = new Set<string>();
+    const seenStreams = new Set<string>();
+    if (cursor !== undefined) seenCursors.add(cursor);
+    for (;;) {
+      throwIfAborted(signal);
+      const page = await this.listStreams(
+        cursor === undefined
+          ? options
+          : {
+              address: options.address,
+              cursor,
+              pageSize: options.pageSize,
+              maxLedgers: options.maxLedgers,
+              signal,
+            },
+      );
+      throwIfAborted(signal);
+      if (page.streams.length === 0) return;
+      for (const stream of page.streams) {
+        throwIfAborted(signal);
+        if (seenStreams.has(stream.id)) continue;
+        seenStreams.add(stream.id);
+        yield stream;
+      }
+      if (!page.cursor) return;
+      const repeated = seenCursors.has(page.cursor);
+      seenCursors.add(page.cursor);
+      cursor = page.cursor;
+      // An explicit endLedger is covered completely by the first listStreams
+      // scan, so later pages would move beyond the requested window.
+      if (options.endLedger !== undefined || repeated) return;
+    }
   }
 
   /**
@@ -2859,6 +2994,18 @@ export interface EscrowMilestones {
  * simulate against Soroban RPC, writes run through the same pre-flight, sign,
  * submit, and poll pipeline (and accept an `AbortSignal`).
  */
+/** Arguments for {@link EscrowClient.listRecentEscrowIds}. */
+export interface ListRecentEscrowIdsOptions {
+  /** Most ids to return, newest first. Defaults to 20. */
+  limit?: number;
+  /** Ledgers scanned back from the tip. Defaults to {@link DEFAULT_EVENT_LOOKBACK_LEDGERS}. */
+  maxLedgers?: number;
+  /** Events per RPC page. Defaults to {@link DEFAULT_EVENT_PAGE_SIZE}. */
+  pageSize?: number;
+  /** Aborts the scan between RPC pages. */
+  signal?: AbortSignal;
+}
+
 export class EscrowClient extends SorobanClient {
   protected readonly errorCodes = ESCROW_ERROR_CODES;
 
@@ -2885,6 +3032,65 @@ export class EscrowClient extends SorobanClient {
    * const created = await client.getEscrow(nextId);
    * ```
    */
+  /**
+   * Ids of recently created escrows, newest first, read from the contract's
+   * `("escrow", "created", id)` events.
+   *
+   * Like {@link StreamsClient.listStreams} this only sees the node's retained
+   * event window, so an empty result means "nothing created in the scanned
+   * range". Load each id with {@link EscrowClient.getEscrow} for its status.
+   */
+  async listRecentEscrowIds(options: ListRecentEscrowIdsOptions = {}): Promise<bigint[]> {
+    const limit = options.limit ?? 20;
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new Error(`limit must be a positive integer, got: ${limit}.`);
+    }
+    const maxLedgers = options.maxLedgers ?? DEFAULT_EVENT_LOOKBACK_LEDGERS;
+    if (!Number.isInteger(maxLedgers) || maxLedgers < 1) {
+      throw new Error(`maxLedgers must be a positive integer, got: ${maxLedgers}.`);
+    }
+    const pageSize = options.pageSize ?? DEFAULT_EVENT_PAGE_SIZE;
+    const { signal } = options;
+
+    const { sequence } = await this.transport.getLatestLedger();
+    throwIfAborted(signal);
+    const filters = [
+      {
+        type: 'contract' as const,
+        contractIds: [this.contract.contractId()],
+        topics: [[topicSymbol('escrow'), topicSymbol('created'), ANY_TOPIC]],
+      },
+    ];
+
+    const ids: bigint[] = [];
+    const seen = new Set<string>();
+    const scanned = new Set<string>();
+    let page = await this.transport.getEvents({
+      filters,
+      startLedger: Math.max(1, sequence - maxLedgers),
+      endLedger: sequence,
+      limit: pageSize,
+    });
+    for (;;) {
+      throwIfAborted(signal);
+      const fresh = page.events.filter((event) => !event.id || !scanned.has(event.id));
+      if (page.events.length > 0 && fresh.length === 0) break;
+      for (const event of fresh) {
+        if (event.id) scanned.add(event.id);
+        const topic = event.topic[2];
+        if (!topic) continue;
+        const id = BigInt(scValToNative(topic) as bigint | number);
+        const key = id.toString();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        ids.push(id);
+      }
+      if (page.events.length < pageSize || !page.cursor) break;
+      page = await this.transport.getEvents({ filters, cursor: page.cursor, limit: pageSize });
+    }
+    return ids.reverse().slice(0, limit);
+  }
+
   async nextEscrowId(): Promise<bigint> {
     return (await this.simulate('next_escrow_id')) as bigint;
   }
@@ -3457,6 +3663,54 @@ function createdStreamId(event: SorobanRpc.Api.EventResponse, address: string): 
 
 function addressToScVal(address: string): xdr.ScVal {
   return new Address(address).toScVal();
+}
+
+/** Builds a fresh account from a pre-fetched {@link InjectedSourceAccount}. */
+function injectedAccount(source: InjectedSourceAccount): Account {
+  if (source instanceof Account) {
+    return new Account(source.accountId(), source.sequenceNumber());
+  }
+  return new Account(source.accountId, String(source.sequence));
+}
+
+/** Options for the shared transaction confirmation poll. */
+interface PollTransactionOptions {
+  pollIntervalMs: number;
+  pollTimeoutMs: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Polls `getTransaction` until the transaction succeeds, fails, or times out.
+ * Shared by every write pipeline and the standalone {@link waitForTransaction}.
+ */
+async function pollTransaction(
+  transport: Pick<StreamsTransport, 'getTransaction'>,
+  hash: string,
+  { pollIntervalMs, pollTimeoutMs, signal }: PollTransactionOptions,
+): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
+  const startedAt = Date.now();
+  for (;;) {
+    throwIfAborted(signal);
+    const result = await transport.getTransaction(hash);
+    if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
+      return { hash, returnValue: result.returnValue };
+    }
+    if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
+      throw new Error(
+        `Transaction ${hash} failed: ${describeTransactionResult(result.resultXdr)}` +
+          describeDiagnostics(result.diagnosticEventsXdr),
+      );
+    }
+    // NOT_FOUND: not yet included in a ledger.
+    const elapsed = Date.now() - startedAt;
+    if (elapsed + pollIntervalMs > pollTimeoutMs) {
+      throw new Error(
+        `Timed out waiting for transaction ${hash} after ${formatElapsed(elapsed)}; it may still land, check the hash on an explorer.`,
+      );
+    }
+    await sleep(pollIntervalMs, signal);
+  }
 }
 
 function formatElapsed(ms: number): string {
