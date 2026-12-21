@@ -29,6 +29,7 @@ import {
   DataTable,
   Footer,
   Input,
+  Modal,
   ProgressBar,
   Select,
   Skeleton,
@@ -63,6 +64,7 @@ import { environmentConfig, environmentErrors } from '../../lib/environment';
 import ConfigurationError from '../../components/ConfigurationError';
 import { VestingChart } from '../../components/VestingChart';
 import CopyButton from '../../components/CopyButton';
+import { StreamNotFound } from '../../components/StreamNotFound';
 import { REPO_URL } from '../../lib/constants';
 import {
   describeStreamActionError,
@@ -120,6 +122,8 @@ export interface StreamsDashboardProps {
   contractId?: string;
   initialStreams?: Stream[];
   config?: EnvironmentConfig;
+  /** Optional client override, used by tests to inject an in-memory fake. */
+  client?: StreamsClient;
 }
 
 /**
@@ -131,6 +135,7 @@ export default function StreamsDashboardPage({
   contractId,
   initialStreams,
   config: propConfig,
+  client,
 }: StreamsDashboardProps = {}) {
   const config = propConfig ?? environmentConfig;
   if (!config) {
@@ -140,7 +145,12 @@ export default function StreamsDashboardPage({
   // boundary so the rest of the route can still prerender.
   return (
     <Suspense fallback={null}>
-      <StreamsDashboard config={config} contractId={contractId} initialStreams={initialStreams} />
+      <StreamsDashboard
+        config={config}
+        contractId={contractId}
+        initialStreams={initialStreams}
+        client={client}
+      />
     </Suspense>
   );
 }
@@ -149,10 +159,12 @@ export function StreamsDashboard({
   config,
   contractId: overrideContractId,
   initialStreams,
+  client: injectedClient,
 }: {
   config: EnvironmentConfig;
   contractId?: string;
   initialStreams?: Stream[];
+  client?: StreamsClient;
 }) {
   const {
     sorobanRpcUrl,
@@ -188,6 +200,7 @@ export function StreamsDashboard({
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [stream, setStream] = useState<Stream | null>(null);
+  const [missingStreamId, setMissingStreamId] = useState<string | null>(null);
   const [contractClaimable, setContractClaimable] = useState<bigint>(0n);
   const [streamToken, setStreamToken] = useState<TokenMetadata | null>(null);
   const [loadingStream, setLoadingStream] = useState(false);
@@ -205,6 +218,7 @@ export function StreamsDashboard({
 
   const client = useMemo(
     () =>
+      injectedClient ??
       new StreamsClient({
         contractId: activeContractId,
         rpcUrl: sorobanRpcUrl,
@@ -212,7 +226,14 @@ export function StreamsDashboard({
         publicKey: activeAddress ?? undefined,
         signTransaction: async (xdr: string) => signTransaction(xdr),
       }),
-    [activeAddress, signTransaction, activeContractId, sorobanRpcUrl, networkPassphrase],
+    [
+      injectedClient,
+      activeAddress,
+      signTransaction,
+      activeContractId,
+      sorobanRpcUrl,
+      networkPassphrase,
+    ],
   );
 
   const {
@@ -271,17 +292,24 @@ export function StreamsDashboard({
     async (id: string) => {
       if (!id) return;
       setLoadingStream(true);
+      setMissingStreamId(null);
       try {
         const found = await client.getStream(id);
+        if (!found) {
+          setStream(null);
+          setContractClaimable(0n);
+          setStreamToken(null);
+          setMissingStreamId(id);
+          return;
+        }
         setStream(found);
-        setContractClaimable(found ? await client.claimable(id).catch(() => 0n) : 0n);
+        setContractClaimable(await client.claimable(id).catch(() => 0n));
         // Amounts are in the token's smallest unit; read its decimals to display them.
-        setStreamToken(found ? await client.getTokenMetadata(found.token).catch(() => null) : null);
+        setStreamToken(await client.getTokenMetadata(found.token).catch(() => null));
         // Fetch protocol config for feeBps
         const config = await client.getConfig().catch(() => null);
         setFeeBps(config ? config.feeBps : 0);
-        if (found) setRecentIds(rememberRecentStream(network, found.id));
-        else notify('error', `No stream found with id ${id}.`);
+        setRecentIds(rememberRecentStream(network, found.id));
       } catch (err: unknown) {
         notify('error', err instanceof Error ? err.message : 'Failed to load stream.');
       } finally {
@@ -302,6 +330,7 @@ export function StreamsDashboard({
         return;
       }
       setLookupError(null);
+      setMissingStreamId(null);
       setLookupId(parsed.id);
       if (typeof window !== 'undefined') {
         const url = new URL(window.location.href);
@@ -351,6 +380,7 @@ export function StreamsDashboard({
       return;
     }
     setLookupError(null);
+    setMissingStreamId(null);
     setLookupId(parsed.id);
     if (isContractConfigured) void loadStream(parsed.id);
   }, [urlId, isContractConfigured, loadStream]);
@@ -435,9 +465,25 @@ export function StreamsDashboard({
     void withdrawStream.mutate(stream.id);
   };
 
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const cancelRequestInFlight = useRef(false);
+
   const runCancel = () => {
     if (!stream) return;
-    void cancelStream.mutate(stream.id);
+    setCancelDialogOpen(true);
+  };
+
+  // The ref guard blocks a second submit before React re-renders the pending
+  // state, so a double click can never send two cancel transactions.
+  const confirmCancel = async () => {
+    if (!stream || cancelRequestInFlight.current) return;
+    cancelRequestInFlight.current = true;
+    try {
+      await cancelStream.mutate(stream.id);
+    } finally {
+      cancelRequestInFlight.current = false;
+      setCancelDialogOpen(false);
+    }
   };
 
   const runPause = () => {
@@ -584,6 +630,10 @@ export function StreamsDashboard({
   // Column order and formatting preserve the bespoke table this replaced.
   // Amounts stay in XLM (7 decimals) as before; the base-unit listing lives in
   // the recipient inbox.
+  if (missingStreamId !== null) {
+    return <StreamNotFound id={missingStreamId} />;
+  }
+
   const streamColumns: DataTableColumn<Stream>[] = [
     {
       id: 'id',
@@ -1326,6 +1376,37 @@ export function StreamsDashboard({
         </div>
       </main>
       <Footer />
+
+      <Modal
+        open={cancelDialogOpen}
+        onOpenChange={(open) => {
+          if (!open && cancelStream.status === 'pending') return;
+          setCancelDialogOpen(open);
+        }}
+        title="Cancel stream?"
+      >
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          Cancel stream <span className="text-foreground font-mono">#{stream?.id}</span>? The
+          unvested balance goes back to the sender immediately. This cannot be undone.
+        </p>
+        <div className="mt-6 flex flex-wrap justify-end gap-3">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => setCancelDialogOpen(false)}
+            disabled={cancelStream.status === 'pending'}
+          >
+            Keep stream
+          </Button>
+          <Button
+            type="button"
+            onClick={() => void confirmCancel()}
+            loading={cancelStream.status === 'pending'}
+          >
+            Confirm cancel
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }
