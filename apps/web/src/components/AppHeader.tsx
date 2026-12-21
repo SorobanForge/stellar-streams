@@ -1,14 +1,24 @@
 import React from 'react';
 import { Header } from '@stellar-starter-kit/ui';
+import { NetworkBadge } from './NetworkBadge';
 import { ThemeToggle } from './theme/ThemeToggle';
 
-export async function getContractVersion(): Promise<string> {
-  const response = await fetch('/api/contract-version', { cache: 'no-store' });
-  if (!response.ok) {
-    return 'unknown';
-  }
-  const data = (await response.json()) as { version?: string };
-  return data.version ?? 'unknown';
+/**
+ * The shared header plus the dashboard's network badge and theme toggle. The
+ * UI package cannot reach the app's environment or theme provider, so the
+ * header exposes an `actions` slot and the app fills it here.
+ */
+export function AppHeader() {
+  return (
+    <Header
+      actions={
+        <>
+          <NetworkBadge />
+          <ThemeToggle />
+        </>
+      }
+    />
+  );
 }
 
 export default async function AppHeader() {

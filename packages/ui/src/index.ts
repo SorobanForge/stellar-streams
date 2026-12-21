@@ -5,6 +5,7 @@ export {
   Button,
   Card,
   Dialog,
+  FormField,
   Input,
   Modal,
   NumberInput,
@@ -26,6 +27,8 @@ export type {
   CardProps,
   FieldSize,
   FieldVariant,
+  FormFieldChildProps,
+  FormFieldProps,
   InputProps,
   ModalProps,
   NumberInputProps,
@@ -54,6 +57,12 @@ export type {
   ToastVariant,
 } from './toast';
 export { DataTable } from './DataTable';
+export { DescriptionList } from './DescriptionList';
+export type { DescriptionListItem, DescriptionListProps } from './DescriptionList';
+export { Timeline } from './Timeline';
+export type { TimelineItem, TimelineItemState, TimelineProps } from './Timeline';
+export { NetworkBadge, networkTone } from './NetworkBadge';
+export type { KnownNetwork, NetworkBadgeProps } from './NetworkBadge';
 export { CopyButton } from './CopyButton';
 export { InlineCode, middleTruncate } from './InlineCode';
 export type { InlineCodeProps } from './InlineCode';

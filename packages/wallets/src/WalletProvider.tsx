@@ -42,6 +42,17 @@ export interface WalletContextType {
   activeAddress: string | null;
   activeProvider: WalletType | null;
   /**
+   * Identifier of the active wallet adapter, or `null` when no wallet is
+   * connected. Mirrors `activeProvider` so pages can key icons and help text
+   * by adapter id.
+   */
+  activeAdapterId: WalletType | null;
+  /**
+   * Human-readable name of the active wallet adapter (for example `Freighter`),
+   * or `null` when no wallet is connected.
+   */
+  activeAdapterName: string | null;
+  /**
    * Capabilities of the active wallet, or `null` when no wallet is connected.
    * Read this before offering a wallet-specific action (for example an
    * auth-entry signature) instead of waiting for the call to fail.
@@ -60,6 +71,11 @@ export interface WalletContextType {
   walletNetworkPassphrase: string | null;
   error: string | null;
   connect: (provider: WalletType, address?: string) => Promise<void>;
+  /**
+   * End the session at provider level: clears the persisted session, resets
+   * every connection field and asks the adapter (best-effort) to revoke.
+   * Safe to call when no wallet is connected.
+   */
   disconnect: () => void;
   signTransaction: (
     xdr: string,
@@ -74,6 +90,11 @@ export interface WalletContextType {
     opts?: { network?: string; networkPassphrase?: string },
   ) => Promise<string>;
   setNetwork: (network: string) => void;
+  /**
+   * Lists the registered wallets whose adapter currently reports available.
+   * A throwing or unloadable adapter is skipped without hiding the others.
+   */
+  getAvailableWallets: () => Promise<WalletType[]>;
 }
 
 const WalletContext = createContext<WalletContextType | undefined>(undefined);
@@ -124,6 +145,53 @@ function adapterFor(provider: WalletType): Promise<WalletAdapter> {
 /** Whether a persisted provider id names a wallet this package can load. */
 function isWalletProvider(value: string): value is WalletType {
   return value in ADAPTER_LOADERS;
+}
+
+/**
+ * Filters adapters down to those that report themselves available.
+ *
+ * A probe that throws is treated as unavailable and logged, like a failed
+ * disconnect, so one broken adapter cannot prevent the other usable wallets
+ * from being listed.
+ */
+export async function filterAvailableAdapters(
+  adapters: readonly WalletAdapter[],
+): Promise<WalletAdapter[]> {
+  const available = await Promise.all(
+    adapters.map(async (adapter): Promise<boolean> => {
+      try {
+        return await adapter.isAvailable();
+      } catch (err) {
+        console.warn(`Wallet availability check failed for ${adapter.id}:`, err);
+        return false;
+      }
+    }),
+  );
+  return adapters.filter((_, index) => available[index]);
+}
+
+/**
+ * Lists the wallet providers whose registered adapter reports itself
+ * available, preserving registry order. Load and availability failures leave
+ * only the broken provider out of the list.
+ */
+export async function getAvailableWallets(
+  loaders: Record<WalletType, () => Promise<WalletAdapter>> = ADAPTER_LOADERS,
+): Promise<WalletType[]> {
+  const providers = Object.keys(loaders) as WalletType[];
+  const loaded = await Promise.all(
+    providers.map(async (provider): Promise<WalletAdapter | null> => {
+      try {
+        return await loaders[provider]();
+      } catch (err) {
+        console.warn(`Wallet adapter failed to load for ${provider}:`, err);
+        return null;
+      }
+    }),
+  );
+  const adapters = loaded.filter((adapter): adapter is WalletAdapter => adapter !== null);
+  const available = new Set((await filterAvailableAdapters(adapters)).map((adapter) => adapter.id));
+  return providers.filter((provider) => available.has(provider));
 }
 
 export function WalletProvider({ children, onError }: WalletProviderProps) {
@@ -204,6 +272,8 @@ export function WalletProvider({ children, onError }: WalletProviderProps) {
     setActiveProvider(null);
     setWalletNetworkPassphrase(null);
     setError(null);
+    setIsConnecting(false);
+    setIsRestoring(false);
     localStorage.removeItem(LOCAL_STORAGE_KEY_PROVIDER);
     localStorage.removeItem(LOCAL_STORAGE_KEY_ADDRESS);
 
@@ -351,6 +421,9 @@ export function WalletProvider({ children, onError }: WalletProviderProps) {
   // the adapter that actually signs.
   const capabilities = getWalletCapabilities(activeProvider);
 
+  const activeAdapterId = activeProvider;
+  const activeAdapterName = capabilities?.name ?? null;
+
   const readOnly = capabilities?.readOnly ?? false;
 
   return (
@@ -358,6 +431,8 @@ export function WalletProvider({ children, onError }: WalletProviderProps) {
       value={{
         activeAddress,
         activeProvider,
+        activeAdapterId,
+        activeAdapterName,
         capabilities,
         readOnly,
         isConnected: !!activeAddress,
@@ -371,6 +446,7 @@ export function WalletProvider({ children, onError }: WalletProviderProps) {
         signTransaction,
         signAuthEntry,
         setNetwork,
+        getAvailableWallets,
       }}
     >
       {children}

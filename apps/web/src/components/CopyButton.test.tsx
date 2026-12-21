@@ -95,4 +95,30 @@ describe('CopyButton', () => {
     expect(execCommand).toHaveBeenCalledWith('copy');
     expect(screen.getByText('Copied')).toBeDefined();
   });
+
+  it('does not submit a surrounding form when clicked', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const onSubmit = vi.fn((event: React.FormEvent) => event.preventDefault());
+
+    render(
+      <form onSubmit={onSubmit}>
+        <CopyButton value="/streams?id=123" label="stream link" />
+      </form>,
+    );
+
+    const button = screen.getByRole('button', { name: 'Copy stream link' });
+    expect(button.getAttribute('type')).toBe('button');
+
+    await act(async () => {
+      fireEvent.click(button);
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledWith('/streams?id=123');
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
 });

@@ -69,6 +69,8 @@ function makeStream(overrides: Partial<Stream> = {}): Stream {
     label: '',
     reference: '',
     cancelled: false,
+    pausedAt: null,
+    totalPaused: 0,
     ...overrides,
   };
 }
@@ -265,6 +267,7 @@ describe('domain normalizers', () => {
     });
     expect(running.pausedAt).toBeNull();
     expect(running.totalPaused).toBe(0);
+    expect(isStream({ ...rawStream, paused_at: null, total_paused: 0n })).toBe(true);
 
     const paused = normalizeStream({
       ...rawStream,
@@ -273,10 +276,54 @@ describe('domain normalizers', () => {
     });
     expect(paused.pausedAt).toBe(1_500);
     expect(paused.totalPaused).toBe(120);
+    expect(isStream({ ...rawStream, paused_at: 1_500n, total_paused: 120n })).toBe(true);
 
+    // A response from a deployment that predates the pause fields still works.
     const legacy = normalizeStream(rawStream);
     expect(legacy.pausedAt).toBeNull();
     expect(legacy.totalPaused).toBe(0);
+  });
+
+  it('ignores unknown response fields and keeps every known value', () => {
+    // A decoded `get_stream` result from a newer contract that added fields.
+    const response = {
+      id: 42n,
+      sender: 'GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ',
+      recipient: 'GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H',
+      token: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+      total_amount: 25_000_000_000n,
+      withdrawn: 5_000_000_000n,
+      start_time: 1_767_225_600n,
+      end_time: 1_798_761_600n,
+      cliff_time: 1_775_001_600n,
+      label: 'Engineering grant',
+      reference: 'INV-2026-001',
+      cancelled: false,
+      paused_at: 1_780_000_000n,
+      total_paused: 86_400n,
+      // Unknown to this package version.
+      rate_per_second: 792n,
+      delegate: null,
+      extensions: { auto_renew: true, tags: ['grant'] },
+    };
+
+    // toStrictEqual also fails if an unknown field leaks through.
+    expect(normalizeStream(response)).toStrictEqual({
+      id: '42',
+      sender: 'GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ',
+      recipient: 'GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H',
+      token: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+      totalAmount: '25000000000',
+      withdrawn: '5000000000',
+      startTime: 1_767_225_600,
+      endTime: 1_798_761_600,
+      cliffTime: 1_775_001_600,
+      label: 'Engineering grant',
+      reference: 'INV-2026-001',
+      cancelled: false,
+      pausedAt: 1_780_000_000,
+      totalPaused: 86_400,
+    });
   });
 });
 

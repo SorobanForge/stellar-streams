@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   KNOWN_NETWORKS,
+  UnknownNetworkError,
+  passphraseFor,
   getNetworkByPassphrase,
   getNetworkByRpcUrl,
   getNetworkByHorizonUrl,
@@ -8,6 +10,7 @@ import {
   isRpcUrlForNetwork,
   isHorizonUrlForNetwork,
 } from './networks.js';
+import type { Network } from './types.js';
 
 describe('networks', () => {
   describe('KNOWN_NETWORKS', () => {
@@ -65,6 +68,34 @@ describe('networks', () => {
         }
       }
     });
+  });
+
+  describe('passphraseFor', () => {
+    it.each([
+      ['local', 'Standalone Network ; February 2017'],
+      ['testnet', 'Test SDF Network ; September 2015'],
+      ['mainnet', 'Public Global Stellar Network ; September 2015'],
+    ] as const)('returns the canonical %s passphrase', (network, passphrase) => {
+      expect(passphraseFor(network)).toBe(passphrase);
+    });
+
+    it.each(['futurenet', 'TESTNET', '', 'toString'])(
+      'throws UnknownNetworkError for %j',
+      (network) => {
+        let error: unknown;
+        try {
+          passphraseFor(network as Network);
+        } catch (caught) {
+          error = caught;
+        }
+        expect(error).toBeInstanceOf(UnknownNetworkError);
+        expect(error).toMatchObject({
+          name: 'UnknownNetworkError',
+          network,
+          message: `Unknown network "${network}". Expected one of: testnet, mainnet, local.`,
+        });
+      },
+    );
   });
 
   describe('getNetworkByPassphrase', () => {
