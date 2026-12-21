@@ -35,7 +35,7 @@ export class XBullAdapter implements WalletAdapter {
   }
 
   async isAvailable(): Promise<boolean> {
-    return typeof window.xBullSDK !== 'undefined';
+    return typeof window !== 'undefined' && typeof window.xBullSDK !== 'undefined';
   }
 
   async connect(): Promise<string> {

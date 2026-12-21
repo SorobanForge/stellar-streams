@@ -65,7 +65,10 @@ export class RabetAdapter implements WalletAdapter {
   }
 
   async isAvailable(): Promise<boolean> {
-    return typeof (window as Window & { rabet?: unknown }).rabet !== 'undefined';
+    return (
+      typeof window !== 'undefined' &&
+      typeof (window as Window & { rabet?: unknown }).rabet !== 'undefined'
+    );
   }
 
   async connect(): Promise<string> {
