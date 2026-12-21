@@ -93,6 +93,8 @@ function TestComponent() {
   const {
     activeAddress,
     activeProvider,
+    activeAdapterId,
+    activeAdapterName,
     capabilities,
     readOnly,
     isConnected,
@@ -117,6 +119,8 @@ function TestComponent() {
     <div>
       <div data-testid="address">{activeAddress || 'null'}</div>
       <div data-testid="provider">{activeProvider || 'null'}</div>
+      <div data-testid="adapter-id">{activeAdapterId || 'null'}</div>
+      <div data-testid="adapter-name">{activeAdapterName || 'null'}</div>
       <div data-testid="capabilities">
         {capabilities ? `${capabilities.wallet}:${capabilities.signAuthEntry}` : 'null'}
       </div>
@@ -194,9 +198,39 @@ describe('WalletProvider', () => {
 
     expect(screen.getByTestId('address').textContent).toBe('null');
     expect(screen.getByTestId('provider').textContent).toBe('null');
+    expect(screen.getByTestId('adapter-id').textContent).toBe('null');
+    expect(screen.getByTestId('adapter-name').textContent).toBe('null');
     expect(screen.getByTestId('capabilities').textContent).toBe('null');
     expect(screen.getByTestId('connected').textContent).toBe('false');
     expect(screen.getByTestId('restoring').textContent).toBe('false');
+  });
+
+  it('exposes the selected adapter id and name and clears both on disconnect', async () => {
+    vi.mocked(freighter.isConnected).mockResolvedValue({ isConnected: true });
+    vi.mocked(freighter.requestAccess).mockResolvedValue({ address: 'GB_FREIGHTER' });
+
+    render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    expect(screen.getByTestId('adapter-id').textContent).toBe('null');
+    expect(screen.getByTestId('adapter-name').textContent).toBe('null');
+
+    await act(async () => {
+      screen.getByText('Connect Freighter').click();
+    });
+
+    expect(screen.getByTestId('adapter-id').textContent).toBe('freighter');
+    expect(screen.getByTestId('adapter-name').textContent).toBe('Freighter');
+
+    await act(async () => {
+      screen.getByText('Disconnect').click();
+    });
+
+    expect(screen.getByTestId('adapter-id').textContent).toBe('null');
+    expect(screen.getByTestId('adapter-name').textContent).toBe('null');
   });
 
   it('should not report a stored session as connected until verified', async () => {

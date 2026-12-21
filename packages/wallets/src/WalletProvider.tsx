@@ -42,6 +42,17 @@ export interface WalletContextType {
   activeAddress: string | null;
   activeProvider: WalletType | null;
   /**
+   * Identifier of the active wallet adapter, or `null` when no wallet is
+   * connected. Mirrors `activeProvider` so pages can key icons and help text
+   * by adapter id.
+   */
+  activeAdapterId: WalletType | null;
+  /**
+   * Human-readable name of the active wallet adapter (for example `Freighter`),
+   * or `null` when no wallet is connected.
+   */
+  activeAdapterName: string | null;
+  /**
    * Capabilities of the active wallet, or `null` when no wallet is connected.
    * Read this before offering a wallet-specific action (for example an
    * auth-entry signature) instead of waiting for the call to fail.
@@ -351,6 +362,9 @@ export function WalletProvider({ children, onError }: WalletProviderProps) {
   // the adapter that actually signs.
   const capabilities = getWalletCapabilities(activeProvider);
 
+  const activeAdapterId = activeProvider;
+  const activeAdapterName = capabilities?.name ?? null;
+
   const readOnly = capabilities?.readOnly ?? false;
 
   return (
@@ -358,6 +372,8 @@ export function WalletProvider({ children, onError }: WalletProviderProps) {
       value={{
         activeAddress,
         activeProvider,
+        activeAdapterId,
+        activeAdapterName,
         capabilities,
         readOnly,
         isConnected: !!activeAddress,
