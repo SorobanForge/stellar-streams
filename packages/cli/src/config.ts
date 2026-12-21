@@ -1,5 +1,6 @@
 import { StrKey } from '@stellar/stellar-sdk';
 import { KNOWN_NETWORKS, type Network, type NetworkConfig } from '@stellar-starter-kit/config';
+import type { ContractId } from '@stellar-starter-kit/types';
 
 /** Networks the CLI accepts for `--network`, matching the shared constants. */
 export const NETWORK_NAMES = Object.keys(KNOWN_NETWORKS) as Network[];
@@ -23,7 +24,7 @@ export function resolveNetwork(name: string): NetworkConfig {
 }
 
 /** Reads the stream contract id from `--contract-id` or the environment. */
-export function resolveContractId(flag: string | undefined): string {
+export function resolveContractId(flag: string | undefined): ContractId {
   const contractId = flag ?? process.env[CONTRACT_ID_ENV];
   if (!contractId) {
     throw new Error(`Missing stream contract id. Pass --contract-id or set ${CONTRACT_ID_ENV}.`);
@@ -31,7 +32,7 @@ export function resolveContractId(flag: string | undefined): string {
   if (!StrKey.isValidContract(contractId)) {
     throw new Error(`"${contractId}" is not a valid contract id (expected C...).`);
   }
-  return contractId;
+  return contractId as ContractId;
 }
 
 /**

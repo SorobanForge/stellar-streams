@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { StreamsClient } from '@stellar-starter-kit/sdk';
-import type { CreateStreamParams } from '@stellar-starter-kit/types';
+import type { ContractId, CreateStreamParams } from '@stellar-starter-kit/types';
 import {
   useCancelStream,
   useCreateStream,
@@ -28,7 +28,7 @@ function streamsError(message: string, contractCode: number): Error {
 const params: CreateStreamParams = {
   sender: 'GSENDER',
   recipient: 'GRECIPIENT',
-  token: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+  token: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC' as ContractId,
   amount: '10000000',
   startTime: 0,
   endTime: 1_000,

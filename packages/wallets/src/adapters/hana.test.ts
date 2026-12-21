@@ -39,7 +39,7 @@ describe('HanaAdapter', () => {
     };
     const key = await adapter.connect();
     expect(key).toBe('GB_HANA');
-    expect(adapter.getPublicKey()).resolves.toBe('GB_HANA');
+    await expect(adapter.getPublicKey()).resolves.toBe('GB_HANA');
   });
 
   it('connect handles string publicKey result', async () => {

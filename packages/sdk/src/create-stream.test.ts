@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Keypair, scValToNative, xdr } from '@stellar/stellar-sdk';
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
-import type { CreateStreamParams } from '@stellar-starter-kit/types';
+import type { ContractId, CreateStreamParams } from '@stellar-starter-kit/types';
 import {
   CONTRACT_ID,
   PUBLIC_KEY,
@@ -19,7 +19,7 @@ function validParams(overrides: Partial<CreateStreamParams> = {}): CreateStreamP
   return {
     sender: PUBLIC_KEY,
     recipient: Keypair.random().publicKey(),
-    token: CONTRACT_ID,
+    token: CONTRACT_ID as ContractId,
     amount: '1000',
     startTime: 1_000,
     endTime: 2_000,
