@@ -105,6 +105,13 @@ export interface Client {
   fund_escrow: ({id}: {id: u64}, options?: MethodOptions) => Promise<AssembledTransaction<Result<void>>>
 
   /**
+   * Construct and simulate a get_escrows transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Read several escrow records in request order. Missing ids map to `None`.
+   * Every found record gets the same TTL maintenance as `get_escrow`.
+   */
+  get_escrows: ({ids}: {ids: Array<u64>}, options?: MethodOptions) => Promise<AssembledTransaction<Array<Option<Escrow>>>>
+
+  /**
    * Construct and simulate a set_arbiter transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    * Replace the arbiter of an unfunded escrow. Only the payer may call this,
    * and only while the escrow is still `Created`.
@@ -224,6 +231,7 @@ export class Client extends ContractClient {
         "AAAAAAAAAEpUaGUgY29udHJhY3QgaW50ZXJmYWNlIHZlcnNpb24sIHNoYXJlZCBieSBldmVyeSBjb250cmFjdCBpbiB0aGUKd29ya3NwYWNlLgAAAAAAB3ZlcnNpb24AAAAAAAAAAAEAAAAE",
         "AAAAAAAAABlHZXQgZXNjcm93IGRldGFpbHMgYnkgSUQuAAAAAAAACmdldF9lc2Nyb3cAAAAAAAEAAAAAAAAAAmlkAAAAAAAGAAAAAQAAA+gAAAfQAAAABkVzY3JvdwAA",
         "AAAAAAAAAFtGdW5kIHRoZSBlc2Nyb3cgYnkgdHJhbnNmZXJyaW5nIHRoZSBzcGVjaWZpZWQgYW1vdW50IG9mIHRva2VucyBmcm9tIHBheWVyIHRvIHRoaXMgY29udHJhY3QuAAAAAAtmdW5kX2VzY3JvdwAAAAABAAAAAAAAAAJpZAAAAAAABgAAAAEAAAPpAAAAAgAAB9AAAAALRXNjcm93RXJyb3IA",
+        "AAAAAAAAAIpSZWFkIHNldmVyYWwgZXNjcm93IHJlY29yZHMgaW4gcmVxdWVzdCBvcmRlci4gTWlzc2luZyBpZHMgbWFwIHRvIGBOb25lYC4KRXZlcnkgZm91bmQgcmVjb3JkIGdldHMgdGhlIHNhbWUgVFRMIG1haW50ZW5hbmNlIGFzIGBnZXRfZXNjcm93YC4AAAAAAAtnZXRfZXNjcm93cwAAAAABAAAAAAAAAANpZHMAAAAD6gAAAAYAAAABAAAD6gAAA+gAAAfQAAAABkVzY3JvdwAA",
         "AAAAAAAAAPtSZXBsYWNlIHRoZSBhcmJpdGVyIG9mIGFuIHVuZnVuZGVkIGVzY3Jvdy4gT25seSB0aGUgcGF5ZXIgbWF5IGNhbGwgdGhpcywKYW5kIG9ubHkgd2hpbGUgdGhlIGVzY3JvdyBpcyBzdGlsbCBgQ3JlYXRlZGAuCgpUaGUgbmV3IGFyYml0ZXIgbXVzdCBkaWZmZXIgZnJvbSBib3RoIHRoZSBwYXllciBhbmQgdGhlIHBheWVlLCBzbyB0aGUKcm9sZSBjYW5ub3QgYmUgc2lsZW50bHkgbWVyZ2VkIGludG8gb25lIG9mIHRoZSBvdGhlciBwYXJ0aWVzLgAAAAALc2V0X2FyYml0ZXIAAAAAAwAAAAAAAAACaWQAAAAAAAYAAAAAAAAABmNhbGxlcgAAAAAAEwAAAAAAAAALbmV3X2FyYml0ZXIAAAAAEwAAAAEAAAPpAAAAAgAAB9AAAAALRXNjcm93RXJyb3IA",
         "AAAAAAAAAIRDYW5jZWwgdGhlIGVzY3Jvdy4gQ2FuIGJlIGNhbmNlbGxlZCBieSBwYXllciBpbW1lZGlhdGVseSBpZiB1bmZ1bmRlZCAoQ3JlYXRlZCksCm9yIGFmdGVyIHRoZSBkZWFkbGluZSBoYXMgcGFzc2VkIGlmIGZ1bmRlZCAoRnVuZGVkKS4AAAANY2FuY2VsX2VzY3JvdwAAAAAAAAIAAAAAAAAAAmlkAAAAAAAGAAAAAAAAAAZjYWxsZXIAAAAAABMAAAABAAAD6QAAAAIAAAfQAAAAC0VzY3Jvd0Vycm9yAA==",
         "AAAAAAAAAMVDcmVhdGUgYSBuZXcgZXNjcm93IGFncmVlbWVudC4gVGhlIGNvbnRyYWN0IGFzc2lnbnMgdGhlIGlkIOKAlCB0aGUgZmlyc3QKZXNjcm93IGlzIGAxYCBhbmQgZXZlcnkgc3VjY2Vzc2Z1bCBjcmVhdGlvbiBpbmNyZW1lbnRzIHRoZSBjb3VudGVyIOKAlCBhbmQKcmV0dXJucyBpdC4gSW5pdGlhbCBzdGF0dXMgaXMgQ3JlYXRlZCAodW5mdW5kZWQpLgAAAAAAAA1jcmVhdGVfZXNjcm93AAAAAAAABgAAAAAAAAAFcGF5ZXIAAAAAAAATAAAAAAAAAAVwYXllZQAAAAAAABMAAAAAAAAAB2FyYml0ZXIAAAAAEwAAAAAAAAAFdG9rZW4AAAAAAAATAAAAAAAAAAZhbW91bnQAAAAAAAsAAAAAAAAACGRlYWRsaW5lAAAABgAAAAEAAAPpAAAABgAAB9AAAAALRXNjcm93RXJyb3IA",
@@ -242,6 +250,7 @@ export class Client extends ContractClient {
     version: this.txFromJSON<u32>,
         get_escrow: this.txFromJSON<Option<Escrow>>,
         fund_escrow: this.txFromJSON<Result<void>>,
+        get_escrows: this.txFromJSON<Array<Option<Escrow>>>,
         set_arbiter: this.txFromJSON<Result<void>>,
         cancel_escrow: this.txFromJSON<Result<void>>,
         create_escrow: this.txFromJSON<Result<u64>>,
