@@ -118,17 +118,20 @@ describe('parseEnvironment', () => {
       expect(result.errors[0].message).toContain('does not match any known');
     });
 
-    it('should report an invalid network value', () => {
-      const env = {
-        [ENV_VARS.NETWORK]: 'invalid-network',
-      };
+    it.each(['invalid-network', 'devnet', 'futurenet', 'TESTNET', 'main-net'])(
+      'should reject the invalid network name %s',
+      (invalidNetwork) => {
+        const env = {
+          [ENV_VARS.NETWORK]: invalidNetwork,
+        };
 
-      const result = parseEnvironment(env);
+        const result = parseEnvironment(env);
 
-      expect(result.success).toBe(false);
-      expect(result.errors.some((e) => e.field === ENV_VARS.NETWORK)).toBe(true);
-      expect(result.errors[0].message).toContain('local, testnet, mainnet');
-    });
+        expect(result.success).toBe(false);
+        expect(result.errors.some((e) => e.field === ENV_VARS.NETWORK)).toBe(true);
+        expect(result.errors[0].message).toContain('local, testnet, mainnet');
+      },
+    );
   });
 
   describe('Contradictory configurations', () => {

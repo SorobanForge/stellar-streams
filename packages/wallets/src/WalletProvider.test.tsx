@@ -236,6 +236,49 @@ describe('WalletProvider', () => {
     expect(screen.getByTestId('restoring').textContent).toBe('false');
   });
 
+  it('keeps the wallet connection when the routed page changes underneath it', async () => {
+    // The provider sits in the root layout, above the router outlet, so a
+    // navigation only swaps its children. Simulate streams -> escrow and
+    // assert the session survives without reconnecting or restoring.
+    function RoutePage({ name }: { name: string }) {
+      const { activeAddress, isConnected, isRestoring } = useWallet();
+      return (
+        <div>
+          <div data-testid="route">{name}</div>
+          <div data-testid="route-address">{activeAddress || 'null'}</div>
+          <div data-testid="route-connected">{isConnected ? 'true' : 'false'}</div>
+          <div data-testid="route-restoring">{isRestoring ? 'true' : 'false'}</div>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <WalletProvider>
+        <TestComponent />
+        <RoutePage name="streams" />
+      </WalletProvider>,
+    );
+
+    await act(async () => {
+      screen.getByText('Watch Address').click();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('route-address').textContent).toBe(WATCH_ADDRESS);
+    });
+
+    rerender(
+      <WalletProvider>
+        <RoutePage name="escrow" />
+      </WalletProvider>,
+    );
+
+    expect(screen.getByTestId('route').textContent).toBe('escrow');
+    expect(screen.getByTestId('route-address').textContent).toBe(WATCH_ADDRESS);
+    expect(screen.getByTestId('route-connected').textContent).toBe('true');
+    expect(screen.getByTestId('route-restoring').textContent).toBe('false');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_address')).toBe(WATCH_ADDRESS);
+  });
+
   it('restores a watched address without an extension and marks the session read-only', async () => {
     localStorage.setItem('stellar_starter_kit_wallet_provider', 'watch');
     localStorage.setItem('stellar_starter_kit_wallet_address', WATCH_ADDRESS);
