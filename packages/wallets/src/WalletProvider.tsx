@@ -71,6 +71,11 @@ export interface WalletContextType {
   walletNetworkPassphrase: string | null;
   error: string | null;
   connect: (provider: WalletType, address?: string) => Promise<void>;
+  /**
+   * End the session at provider level: clears the persisted session, resets
+   * every connection field and asks the adapter (best-effort) to revoke.
+   * Safe to call when no wallet is connected.
+   */
   disconnect: () => void;
   signTransaction: (
     xdr: string,
@@ -267,6 +272,8 @@ export function WalletProvider({ children, onError }: WalletProviderProps) {
     setActiveProvider(null);
     setWalletNetworkPassphrase(null);
     setError(null);
+    setIsConnecting(false);
+    setIsRestoring(false);
     localStorage.removeItem(LOCAL_STORAGE_KEY_PROVIDER);
     localStorage.removeItem(LOCAL_STORAGE_KEY_ADDRESS);
 

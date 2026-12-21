@@ -912,6 +912,57 @@ describe('WalletProvider', () => {
     expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBeNull();
   });
 
+  it('resets the connection state of a connected provider on disconnect', async () => {
+    render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    await act(async () => {
+      screen.getByText('Watch Address').click();
+    });
+    expect(screen.getByTestId('connected').textContent).toBe('true');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBe('watch');
+
+    await act(async () => {
+      screen.getByText('Disconnect').click();
+    });
+
+    expect(screen.getByTestId('connected').textContent).toBe('false');
+    expect(screen.getByTestId('connecting').textContent).toBe('false');
+    expect(screen.getByTestId('restoring').textContent).toBe('false');
+    expect(screen.getByTestId('read-only').textContent).toBe('false');
+    expect(screen.getByTestId('capabilities').textContent).toBe('null');
+    expect(screen.getByTestId('address').textContent).toBe('null');
+    expect(screen.getByTestId('provider').textContent).toBe('null');
+    expect(screen.getByTestId('wallet-network').textContent).toBe('unknown');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBeNull();
+    expect(localStorage.getItem('stellar_starter_kit_wallet_address')).toBeNull();
+  });
+
+  it('is a safe no-op when disconnect is called with no wallet connected', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    expect(screen.getByTestId('connected').textContent).toBe('false');
+    await act(async () => {
+      screen.getByText('Disconnect').click();
+      screen.getByText('Disconnect').click();
+    });
+
+    expect(screen.getByTestId('connected').textContent).toBe('false');
+    expect(screen.getByTestId('address').textContent).toBe('null');
+    expect(screen.getByTestId('error').textContent).toBe('null');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('should clear both storage keys and the error state on disconnect', async () => {
     vi.mocked(freighter.isConnected).mockResolvedValue({ isConnected: true });
     vi.mocked(freighter.requestAccess).mockRejectedValue(new Error('Popup closed'));

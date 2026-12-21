@@ -2994,6 +2994,18 @@ export interface EscrowMilestones {
  * simulate against Soroban RPC, writes run through the same pre-flight, sign,
  * submit, and poll pipeline (and accept an `AbortSignal`).
  */
+/** Arguments for {@link EscrowClient.listRecentEscrowIds}. */
+export interface ListRecentEscrowIdsOptions {
+  /** Most ids to return, newest first. Defaults to 20. */
+  limit?: number;
+  /** Ledgers scanned back from the tip. Defaults to {@link DEFAULT_EVENT_LOOKBACK_LEDGERS}. */
+  maxLedgers?: number;
+  /** Events per RPC page. Defaults to {@link DEFAULT_EVENT_PAGE_SIZE}. */
+  pageSize?: number;
+  /** Aborts the scan between RPC pages. */
+  signal?: AbortSignal;
+}
+
 export class EscrowClient extends SorobanClient {
   protected readonly errorCodes = ESCROW_ERROR_CODES;
 
@@ -3020,6 +3032,65 @@ export class EscrowClient extends SorobanClient {
    * const created = await client.getEscrow(nextId);
    * ```
    */
+  /**
+   * Ids of recently created escrows, newest first, read from the contract's
+   * `("escrow", "created", id)` events.
+   *
+   * Like {@link StreamsClient.listStreams} this only sees the node's retained
+   * event window, so an empty result means "nothing created in the scanned
+   * range". Load each id with {@link EscrowClient.getEscrow} for its status.
+   */
+  async listRecentEscrowIds(options: ListRecentEscrowIdsOptions = {}): Promise<bigint[]> {
+    const limit = options.limit ?? 20;
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new Error(`limit must be a positive integer, got: ${limit}.`);
+    }
+    const maxLedgers = options.maxLedgers ?? DEFAULT_EVENT_LOOKBACK_LEDGERS;
+    if (!Number.isInteger(maxLedgers) || maxLedgers < 1) {
+      throw new Error(`maxLedgers must be a positive integer, got: ${maxLedgers}.`);
+    }
+    const pageSize = options.pageSize ?? DEFAULT_EVENT_PAGE_SIZE;
+    const { signal } = options;
+
+    const { sequence } = await this.transport.getLatestLedger();
+    throwIfAborted(signal);
+    const filters = [
+      {
+        type: 'contract' as const,
+        contractIds: [this.contract.contractId()],
+        topics: [[topicSymbol('escrow'), topicSymbol('created'), ANY_TOPIC]],
+      },
+    ];
+
+    const ids: bigint[] = [];
+    const seen = new Set<string>();
+    const scanned = new Set<string>();
+    let page = await this.transport.getEvents({
+      filters,
+      startLedger: Math.max(1, sequence - maxLedgers),
+      endLedger: sequence,
+      limit: pageSize,
+    });
+    for (;;) {
+      throwIfAborted(signal);
+      const fresh = page.events.filter((event) => !event.id || !scanned.has(event.id));
+      if (page.events.length > 0 && fresh.length === 0) break;
+      for (const event of fresh) {
+        if (event.id) scanned.add(event.id);
+        const topic = event.topic[2];
+        if (!topic) continue;
+        const id = BigInt(scValToNative(topic) as bigint | number);
+        const key = id.toString();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        ids.push(id);
+      }
+      if (page.events.length < pageSize || !page.cursor) break;
+      page = await this.transport.getEvents({ filters, cursor: page.cursor, limit: pageSize });
+    }
+    return ids.reverse().slice(0, limit);
+  }
+
   async nextEscrowId(): Promise<bigint> {
     return (await this.simulate('next_escrow_id')) as bigint;
   }
