@@ -57,8 +57,12 @@ export type {
   ToastVariant,
 } from './toast';
 export { DataTable } from './DataTable';
-export { Pagination } from './Pagination';
-export type { PaginationProps } from './Pagination';
+export { DescriptionList } from './DescriptionList';
+export type { DescriptionListItem, DescriptionListProps } from './DescriptionList';
+export { Timeline } from './Timeline';
+export type { TimelineItem, TimelineItemState, TimelineProps } from './Timeline';
+export { NetworkBadge, networkTone } from './NetworkBadge';
+export type { KnownNetwork, NetworkBadgeProps } from './NetworkBadge';
 export { CopyButton } from './CopyButton';
 export { InlineCode, middleTruncate } from './InlineCode';
 export type { InlineCodeProps } from './InlineCode';

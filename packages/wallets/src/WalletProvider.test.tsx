@@ -124,6 +124,8 @@ function TestComponent() {
   const {
     activeAddress,
     activeProvider,
+    activeAdapterId,
+    activeAdapterName,
     capabilities,
     readOnly,
     isConnected,
@@ -148,6 +150,8 @@ function TestComponent() {
     <div>
       <div data-testid="address">{activeAddress || 'null'}</div>
       <div data-testid="provider">{activeProvider || 'null'}</div>
+      <div data-testid="adapter-id">{activeAdapterId || 'null'}</div>
+      <div data-testid="adapter-name">{activeAdapterName || 'null'}</div>
       <div data-testid="capabilities">
         {capabilities ? `${capabilities.wallet}:${capabilities.signAuthEntry}` : 'null'}
       </div>
@@ -388,9 +392,39 @@ describe('WalletProvider', () => {
 
     expect(screen.getByTestId('address').textContent).toBe('null');
     expect(screen.getByTestId('provider').textContent).toBe('null');
+    expect(screen.getByTestId('adapter-id').textContent).toBe('null');
+    expect(screen.getByTestId('adapter-name').textContent).toBe('null');
     expect(screen.getByTestId('capabilities').textContent).toBe('null');
     expect(screen.getByTestId('connected').textContent).toBe('false');
     expect(screen.getByTestId('restoring').textContent).toBe('false');
+  });
+
+  it('exposes the selected adapter id and name and clears both on disconnect', async () => {
+    vi.mocked(freighter.isConnected).mockResolvedValue({ isConnected: true });
+    vi.mocked(freighter.requestAccess).mockResolvedValue({ address: 'GB_FREIGHTER' });
+
+    render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    expect(screen.getByTestId('adapter-id').textContent).toBe('null');
+    expect(screen.getByTestId('adapter-name').textContent).toBe('null');
+
+    await act(async () => {
+      screen.getByText('Connect Freighter').click();
+    });
+
+    expect(screen.getByTestId('adapter-id').textContent).toBe('freighter');
+    expect(screen.getByTestId('adapter-name').textContent).toBe('Freighter');
+
+    await act(async () => {
+      screen.getByText('Disconnect').click();
+    });
+
+    expect(screen.getByTestId('adapter-id').textContent).toBe('null');
+    expect(screen.getByTestId('adapter-name').textContent).toBe('null');
   });
 
   it('should not report a stored session as connected until verified', async () => {
@@ -878,6 +912,57 @@ describe('WalletProvider', () => {
     expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBeNull();
   });
 
+  it('resets the connection state of a connected provider on disconnect', async () => {
+    render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    await act(async () => {
+      screen.getByText('Watch Address').click();
+    });
+    expect(screen.getByTestId('connected').textContent).toBe('true');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBe('watch');
+
+    await act(async () => {
+      screen.getByText('Disconnect').click();
+    });
+
+    expect(screen.getByTestId('connected').textContent).toBe('false');
+    expect(screen.getByTestId('connecting').textContent).toBe('false');
+    expect(screen.getByTestId('restoring').textContent).toBe('false');
+    expect(screen.getByTestId('read-only').textContent).toBe('false');
+    expect(screen.getByTestId('capabilities').textContent).toBe('null');
+    expect(screen.getByTestId('address').textContent).toBe('null');
+    expect(screen.getByTestId('provider').textContent).toBe('null');
+    expect(screen.getByTestId('wallet-network').textContent).toBe('unknown');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBeNull();
+    expect(localStorage.getItem('stellar_starter_kit_wallet_address')).toBeNull();
+  });
+
+  it('is a safe no-op when disconnect is called with no wallet connected', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    expect(screen.getByTestId('connected').textContent).toBe('false');
+    await act(async () => {
+      screen.getByText('Disconnect').click();
+      screen.getByText('Disconnect').click();
+    });
+
+    expect(screen.getByTestId('connected').textContent).toBe('false');
+    expect(screen.getByTestId('address').textContent).toBe('null');
+    expect(screen.getByTestId('error').textContent).toBe('null');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('should clear both storage keys and the error state on disconnect', async () => {
     vi.mocked(freighter.isConnected).mockResolvedValue({ isConnected: true });
     vi.mocked(freighter.requestAccess).mockRejectedValue(new Error('Popup closed'));
@@ -1234,5 +1319,108 @@ describe('WalletProvider', () => {
     expect(screen.getByTestId('auth-error').textContent).toBe(
       'NotSupportedError: Albedo does not support signAuthEntry.',
     );
+  });
+});
+
+// ── Issue #585 ──────────────────────────────────────────────────────────────
+// A broken extension (whose dynamic-import chunk throws) must not prevent
+// the user from connecting with a different installed wallet.
+//
+// These cases live in their own describe block so they have isolated
+// beforeEach / afterEach lifecycle and are never affected by the main suite's
+// beforeAll pre-warming timeout.
+describe('WalletProvider – adapter fallback (#585)', () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    localStorage.clear();
+    clearInjectedWalletGlobals();
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    clearInjectedWalletGlobals();
+    localStorage.clear();
+    warnSpy.mockRestore();
+    errorSpy.mockRestore();
+  });
+
+  it('reports a broken adapter load error once and lets a second adapter connect', async () => {
+    // Rabet's extension global is absent so its adapter would surface "not
+    // installed". We validate the observable behaviour: when connect('rabe')
+    // throws, the error is surfaced exactly once via onError, and an
+    // immediately subsequent connect('freighter') succeeds and is selected.
+
+    vi.mocked(freighter.isConnected).mockResolvedValue({ isConnected: true });
+    vi.mocked(freighter.requestAccess).mockResolvedValue({ address: 'GB_FREIGHTER' });
+
+    const onError = vi.fn();
+
+    render(
+      <WalletProvider onError={onError}>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    // window.rabet is absent → RabetAdapter.connect() throws "not installed".
+    await act(async () => {
+      screen.getByText('Connect Rabet').click();
+    });
+
+    // The load error is reported exactly once through the error reporter.
+    expect(onError).toHaveBeenCalledTimes(1);
+    const errorCtx = onError.mock.calls[0][0];
+    expect(errorCtx.adapter).toBe('rabe');
+    expect(errorCtx.operation).toBe('connect');
+
+    // The provider is not stuck: connecting a second, working adapter succeeds.
+    await act(async () => {
+      screen.getByText('Connect Freighter').click();
+    });
+
+    expect(screen.getByTestId('provider').textContent).toBe('freighter');
+    expect(screen.getByTestId('address').textContent).toBe('GB_FREIGHTER');
+    expect(screen.getByTestId('connected').textContent).toBe('true');
+    // The first failure is not re-reported when a different adapter is used.
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('evicts a failed adapter from the cache so a retry re-attempts the load', async () => {
+    // Simulate a transient failure for xBull by withholding its extension
+    // global for the first attempt, then providing it for a retry. After the
+    // first connect() throws, the adapter promise must have been removed from
+    // the internal cache so the second connect() gets a fresh module load.
+
+    const onError = vi.fn();
+
+    render(
+      <WalletProvider onError={onError}>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    // First attempt: xBull global absent → adapter.connect() throws.
+    await act(async () => {
+      screen.getByText('Connect xBull').click();
+    });
+
+    expect(screen.getByTestId('connected').textContent).toBe('false');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0].adapter).toBe('xbull');
+
+    // Install xBull and retry — the cache must have been evicted.
+    installXBull();
+    await act(async () => {
+      screen.getByText('Connect xBull').click();
+    });
+
+    expect(screen.getByTestId('provider').textContent).toBe('xbull');
+    expect(screen.getByTestId('address').textContent).toBe('GB_XBULL');
+    expect(screen.getByTestId('connected').textContent).toBe('true');
+    // Only the first failed attempt reported an error; the retry did not.
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 });

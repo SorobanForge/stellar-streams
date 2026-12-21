@@ -50,6 +50,8 @@ export interface DataTableProps<T> {
   initialSort?: DataTableSort | null;
   /** Called after a header click with the new sort. */
   onSortChange?: (sort: DataTableSort) => void;
+  /** Disables sorting and marks the table unavailable to assistive technology. */
+  disabled?: boolean;
   className?: string;
   rowClassName?: (row: T) => string | undefined;
 }
@@ -90,6 +92,7 @@ export function DataTable<T>({
   emptyState,
   initialSort = null,
   onSortChange,
+  disabled = false,
   className,
   rowClassName,
 }: DataTableProps<T>) {
@@ -114,6 +117,7 @@ export function DataTable<T>({
   }, [columns, rows, sort]);
 
   function toggleSort(columnId: string): void {
+    if (disabled) return;
     const next: DataTableSort =
       sort?.columnId === columnId
         ? {
@@ -130,8 +134,18 @@ export function DataTable<T>({
   if (rows.length === 0) return <>{emptyState ?? null}</>;
 
   return (
-    <div className={cn('overflow-x-auto rounded-2xl border border-slate-900 bg-slate-950/40')}>
-      <table className={cn('w-full text-left text-xs', className)}>
+    <div
+      data-disabled={disabled || undefined}
+      aria-disabled={disabled || undefined}
+      className={cn(
+        'overflow-x-auto rounded-2xl border border-slate-900 bg-slate-950/40',
+        disabled && 'cursor-not-allowed opacity-60',
+      )}
+    >
+      <table
+        aria-disabled={disabled || undefined}
+        className={cn('w-full text-left text-xs', className)}
+      >
         <caption className="sr-only">{caption}</caption>
         <thead className="border-b border-slate-900 bg-slate-900/30 text-slate-400 uppercase">
           <tr>
@@ -149,8 +163,9 @@ export function DataTable<T>({
                   {column.sortable ? (
                     <button
                       type="button"
+                      disabled={disabled}
                       onClick={() => toggleSort(column.id)}
-                      className="inline-flex items-center gap-1.5 rounded-sm text-inherit uppercase transition hover:text-white focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none"
+                      className="inline-flex items-center gap-1.5 rounded-sm text-inherit uppercase transition hover:text-white focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {column.header}
                       <SortIcon direction={activeDirection} />

@@ -92,6 +92,9 @@ export function Input({
   error,
   variant,
   id,
+  disabled,
+  onChange,
+  onClick,
   'aria-invalid': ariaInvalid,
   ...props
 }: InputProps) {
@@ -110,8 +113,18 @@ export function Input({
       <input
         {...props}
         id={inputId}
+        disabled={disabled}
+        onChange={(event) => {
+          if (disabled) return;
+          onChange?.(event);
+        }}
+        onClick={(event) => {
+          if (disabled) return;
+          onClick?.(event);
+        }}
         aria-label={typeof label === 'string' ? label : undefined}
         aria-invalid={invalid || undefined}
+        aria-disabled={disabled || undefined}
         className={cn(fieldBase, fieldVariants[resolvedVariant], fieldSizes.md, className)}
       />
       {error ? (
@@ -282,6 +295,7 @@ export function NumberInput({
   onValueChange,
   onChange,
   decimals,
+  disabled,
   'aria-invalid': ariaInvalid,
   ...props
 }: NumberInputProps) {
@@ -295,6 +309,7 @@ export function NumberInput({
     id ?? (typeof label === 'string' ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
 
   const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (disabled) return;
     const next = sanitizeNumberInput(event.target.value, decimals);
     if (!isControlled) setInternalValue(next);
     onValueChange?.(next);
@@ -314,9 +329,11 @@ export function NumberInput({
         type="text"
         inputMode="decimal"
         value={displayValue}
+        disabled={disabled}
         onChange={handleChange}
         aria-label={typeof label === 'string' ? label : undefined}
         aria-invalid={invalid || undefined}
+        aria-disabled={disabled || undefined}
         className={cn(
           fieldBase,
           fieldVariants[invalid ? 'error' : 'default'],
@@ -576,6 +593,7 @@ export function Select({
           open && activeIndex >= 0 ? `${selectId}-option-${activeIndex}` : undefined
         }
         aria-invalid={invalid || undefined}
+        aria-disabled={disabled || undefined}
         disabled={disabled}
         onClick={(event) => {
           onClick?.(event);
