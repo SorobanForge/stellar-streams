@@ -274,6 +274,59 @@ describe('formatDuration', () => {
     expect(formatDuration(365 * 86_400)).toBe('1y');
   });
 
+  it('formats 365-day and 366-day leap-year durations accurately', () => {
+    const commonYearSeconds = (Date.UTC(2023, 12, 1) - Date.UTC(2023, 0, 1)) / 1_000;
+    const leapYearSeconds = (Date.UTC(2024, 12, 1) - Date.UTC(2024, 0, 1)) / 1_000;
+
+    expect(commonYearSeconds).toBe(365 * 86_400);
+    expect(leapYearSeconds).toBe(366 * 86_400);
+    expect(formatDuration(commonYearSeconds)).toBe('1y');
+    expect(formatDuration(leapYearSeconds)).toBe('1y 1d');
+    expect(parseDuration(formatDuration(leapYearSeconds))).toBe(366 * 86_400);
+  });
+
+  it('distinguishes 28-, 29-, 30-, and 31-day calendar months without assuming 30-day months', () => {
+    const utcSpanSeconds = (start: number, end: number): number => (end - start) / 1_000;
+
+    const febCommon = utcSpanSeconds(Date.UTC(2023, 1, 1), Date.UTC(2023, 2, 1));
+    const febLeap = utcSpanSeconds(Date.UTC(2024, 1, 1), Date.UTC(2024, 2, 1));
+    const apr = utcSpanSeconds(Date.UTC(2024, 3, 1), Date.UTC(2024, 4, 1));
+    const jan = utcSpanSeconds(Date.UTC(2024, 0, 1), Date.UTC(2024, 1, 1));
+
+    expect(febCommon).toBe(28 * 86_400);
+    expect(febLeap).toBe(29 * 86_400);
+    expect(apr).toBe(30 * 86_400);
+    expect(jan).toBe(31 * 86_400);
+
+    expect(formatDuration(febCommon)).toBe('4w');
+    expect(formatDuration(febLeap)).toBe('4w 1d');
+    expect(formatDuration(apr)).toBe('1mo');
+    expect(formatDuration(jan)).toBe('1mo 1d');
+
+    expect(parseDuration(formatDuration(febCommon))).toBe(febCommon);
+    expect(parseDuration(formatDuration(febLeap))).toBe(febLeap);
+    expect(parseDuration(formatDuration(apr))).toBe(apr);
+    expect(parseDuration(formatDuration(jan))).toBe(jan);
+  });
+
+  it('preserves exact seconds across February 29 independent of local timezone', () => {
+    const leapStart = Date.UTC(2024, 1, 28, 12, 30, 0) / 1_000;
+    const leapEnd = Date.UTC(2024, 2, 1, 12, 30, 0) / 1_000;
+    const leapSpan = leapEnd - leapStart;
+
+    const commonStart = Date.UTC(2023, 1, 28, 12, 30, 0) / 1_000;
+    const commonEnd = Date.UTC(2023, 2, 1, 12, 30, 0) / 1_000;
+    const commonSpan = commonEnd - commonStart;
+
+    expect(leapSpan).toBe(2 * 86_400);
+    expect(commonSpan).toBe(86_400);
+    expect(formatDuration(leapSpan)).toBe('2d');
+    expect(formatDuration(commonSpan)).toBe('1d');
+    expect(formatRelativeTime(leapEnd, leapStart)).toBe('in 2d');
+    expect(formatRelativeTime(leapStart, leapEnd)).toBe('2d ago');
+    expect(formatRelativeTime(commonEnd, commonStart)).toBe('in 1d');
+  });
+
   it('renders only the two most significant units for long schedules', () => {
     expect(formatDuration(400 * 86_400)).toBe('1y 1mo');
     expect(formatDuration(382 * 86_400)).toBe('1y 2w');
