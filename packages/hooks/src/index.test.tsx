@@ -18,6 +18,8 @@ const STREAM: Stream = {
   endTime: 4_102_444_800,
   cliffTime: 0,
   cancelled: false,
+  pausedAt: null,
+  totalPaused: 0,
 };
 
 interface MockClient {

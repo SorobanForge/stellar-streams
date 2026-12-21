@@ -17,6 +17,8 @@ const stream: Stream = {
   cancelled: false,
   label: '',
   reference: '',
+  pausedAt: null,
+  totalPaused: 0,
 };
 
 describe('VestingChart', () => {
