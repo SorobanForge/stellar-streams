@@ -177,4 +177,23 @@ describe('StreamsDashboard - cancel flow (#607)', () => {
     });
     expect(raw.cancel).toHaveBeenCalledTimes(1);
   });
+
+  it('dismisses the dialog with Keep stream or Escape without calling the client', async () => {
+    const { client, raw } = createFakeClient(async () => ({ hash: 'tx-cancel-hash' }));
+    await openDashboard(client);
+
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    expect(screen.getByRole('dialog', { name: /cancel stream/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /keep stream/i }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(raw.cancel).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    expect(screen.getByRole('dialog', { name: /cancel stream/i })).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(raw.cancel).not.toHaveBeenCalled();
+  });
 });
