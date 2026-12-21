@@ -172,7 +172,7 @@ export interface RawConfig {
 }
 
 /** Check the runtime shape returned by the stream contract's config method. */
-export function isConfig(value: unknown): value is RawConfig {
+export function isStreamConfig(value: unknown): value is RawConfig {
   return (
     isRecord(value) &&
     typeof value.admin === 'string' &&
@@ -180,6 +180,9 @@ export function isConfig(value: unknown): value is RawConfig {
     isInteger(value.fee_bps)
   );
 }
+
+/** Alias for {@link isStreamConfig} kept for backwards compatibility. */
+export const isConfig = isStreamConfig;
 
 /** Convert a raw config response into its domain shape after validating it. */
 export function normalizeConfig(raw: unknown): StreamConfig {

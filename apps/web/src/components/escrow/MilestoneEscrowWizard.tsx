@@ -50,6 +50,17 @@ export interface MilestoneEscrowWizardProps {
 const DAY_SECONDS = 86_400;
 
 /**
+ * Where a wizard error came from. `validation` messages are field-check
+ * prompts: they clear as soon as the user edits an input. `server` messages
+ * come back from a submit attempt: they stay until the next `submit()` call,
+ * which clears `error` unconditionally.
+ */
+interface WizardError {
+  kind: 'validation' | 'server';
+  message: string;
+}
+
+/**
  * Multi-step escrow creation wizard.
  *
  * Step 1 collects the recipient, arbiter, amount and deadline; step 2 the
@@ -79,7 +90,7 @@ export function MilestoneEscrowWizard({
   });
   const [milestoneValues, setMilestoneValues] = useState<string[]>(['', '']);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<WizardError | null>(null);
   const [created, setCreated] = useState<{ id: bigint; hash: string } | null>(null);
 
   const detailsErrors = useMemo(
@@ -97,37 +108,51 @@ export function MilestoneEscrowWizard({
   const detailsValid = Object.keys(detailsErrors).length === 0;
   const milestonesValid = schedule.amounts !== null;
 
+  // Editing any input dismisses a validation prompt; a server error is only
+  // cleared by the next submit attempt, never by editing a field.
+  const clearValidationError = () => {
+    setError((current) => (current?.kind === 'validation' ? null : current));
+  };
+
   const setDetail = (key: keyof EscrowDetailsValues, value: string) => {
+    clearValidationError();
     setDetails((current) => ({ ...current, [key]: value }));
   };
 
   const setMilestone = (index: number, value: string) => {
+    clearValidationError();
     setMilestoneValues((current) => current.map((entry, i) => (i === index ? value : entry)));
   };
 
   const addMilestone = () => {
+    clearValidationError();
     setMilestoneValues((current) =>
       current.length >= MAX_MILESTONES ? current : [...current, ''],
     );
   };
 
   const removeMilestone = (index: number) => {
+    clearValidationError();
     setMilestoneValues((current) =>
       current.length <= MIN_MILESTONES ? current : current.filter((_, i) => i !== index),
     );
   };
 
   const splitEvenlyAcrossRows = () => {
+    clearValidationError();
     if (escrowAmount === null) return;
     const parts = splitEvenly(escrowAmount, milestoneValues.length);
     setMilestoneValues(parts.map((part) => formatEscrowAmount(part)));
   };
 
   const goNext = () => {
-    setError(null);
+    clearValidationError();
     if (step === 'details') {
       if (!detailsValid) {
-        setError('Fix the highlighted agreement details before continuing.');
+        setError({
+          kind: 'validation',
+          message: 'Fix the highlighted agreement details before continuing.',
+        });
         return;
       }
       setStep('milestones');
@@ -135,7 +160,10 @@ export function MilestoneEscrowWizard({
     }
     if (step === 'milestones') {
       if (!milestonesValid) {
-        setError(schedule.formError ?? 'Fix the highlighted milestones before continuing.');
+        setError({
+          kind: 'validation',
+          message: schedule.formError ?? 'Fix the highlighted milestones before continuing.',
+        });
         return;
       }
       setStep('review');
@@ -143,29 +171,32 @@ export function MilestoneEscrowWizard({
   };
 
   const goBack = () => {
-    setError(null);
+    clearValidationError();
     setStep(step === 'review' ? 'milestones' : 'details');
   };
 
   const submit = async () => {
     setError(null);
     if (!isConnected || !activeAddress) {
-      setError('Connect a wallet to create the escrow.');
+      setError({ kind: 'server', message: 'Connect a wallet to create the escrow.' });
       return;
     }
     if (!detailsValid) {
-      setError('Fix the agreement details before submitting.');
+      setError({ kind: 'validation', message: 'Fix the agreement details before submitting.' });
       setStep('details');
       return;
     }
     if (schedule.amounts === null || escrowAmount === null) {
-      setError(schedule.formError ?? 'Fix the milestone schedule before submitting.');
+      setError({
+        kind: 'validation',
+        message: schedule.formError ?? 'Fix the milestone schedule before submitting.',
+      });
       setStep('milestones');
       return;
     }
     const deadline = parseDeadlineValue(details.deadline);
     if (deadline === null) {
-      setError('Enter a valid deadline.');
+      setError({ kind: 'validation', message: 'Enter a valid deadline.' });
       setStep('details');
       return;
     }
@@ -190,7 +221,10 @@ export function MilestoneEscrowWizard({
       setCreated(value);
       onCreated?.(value);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create the escrow.');
+      setError({
+        kind: 'server',
+        message: err instanceof Error ? err.message : 'Failed to create the escrow.',
+      });
     } finally {
       setPending(false);
     }
@@ -268,7 +302,7 @@ export function MilestoneEscrowWizard({
 
       {error ? (
         <Alert tone="error" title="Cannot continue">
-          {error}
+          {error.message}
         </Alert>
       ) : null}
 
