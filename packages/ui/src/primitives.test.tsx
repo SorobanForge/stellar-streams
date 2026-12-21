@@ -7,6 +7,7 @@ import {
   Button,
   Card,
   Modal,
+  FormField,
   Input,
   NumberInput,
   ProgressBar,
@@ -57,6 +58,76 @@ describe('Input', () => {
     expect(screen.getByText('Must be a valid address.').textContent).toBe(
       'Must be a valid address.',
     );
+  });
+});
+
+describe('FormField', () => {
+  it('associates the label and wires hint and error descriptions to the input', () => {
+    render(
+      <FormField
+        label="Recipient"
+        id="recipient"
+        hint="Starts with G."
+        error="Enter a valid address."
+      >
+        {(props) => <Input {...props} />}
+      </FormField>,
+    );
+
+    const input = screen.getByLabelText('Recipient');
+    expect(input.id).toBe('recipient');
+    expect(input.getAttribute('aria-describedby')).toBe('recipient-hint recipient-error');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText('Starts with G.').id).toBe('recipient-hint');
+
+    const alert = screen.getByRole('alert');
+    expect(alert.id).toBe('recipient-error');
+    expect(alert.textContent).toBe('Enter a valid address.');
+  });
+
+  it('works with Select through the render prop', () => {
+    render(
+      <FormField label="Network" id="network" hint="Choose a network." error="Required.">
+        {(props) => <Select {...props} options={[{ value: 'testnet', label: 'Testnet' }]} />}
+      </FormField>,
+    );
+
+    const select = screen.getByRole('combobox', { name: 'Network' });
+    expect(select.id).toBe('network');
+    expect(select.getAttribute('aria-describedby')).toBe('network-hint network-error');
+    expect(select.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('works with a custom child through the render prop', () => {
+    render(
+      <FormField label="Memo" id="memo" hint="Optional" error="Too long.">
+        {(props) => <textarea {...props} />}
+      </FormField>,
+    );
+
+    const field = screen.getByLabelText('Memo');
+    expect(field.tagName).toBe('TEXTAREA');
+    expect(field.id).toBe('memo');
+    expect(field.getAttribute('aria-describedby')).toBe('memo-hint memo-error');
+  });
+
+  it('announces the error when it appears', () => {
+    const { rerender } = render(
+      <FormField label="Amount" id="amount">
+        <Input />
+      </FormField>,
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    rerender(
+      <FormField label="Amount" id="amount" error="Amount is required.">
+        <Input />
+      </FormField>,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe('Amount is required.');
+    expect(screen.getByLabelText('Amount').getAttribute('aria-describedby')).toBe('amount-error');
   });
 });
 

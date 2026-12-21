@@ -56,6 +56,37 @@ function installXBull(overrides: Partial<XBullSdkMock> = {}): XBullSdkMock {
   return sdk;
 }
 
+/** Removes every extension global a test may inject through `window`. */
+function clearInjectedWalletGlobals() {
+  const injected = window as Window & {
+    rabet?: unknown;
+    hanaWallet?: unknown;
+    xBullSDK?: unknown;
+  };
+  delete injected.rabet;
+  delete injected.hanaWallet;
+  delete injected.xBullSDK;
+}
+
+/** Installs the Rabet extension global with a working `connect`. */
+function installRabet(publicKey = 'GB_RABET') {
+  const rabet = {
+    connect: vi.fn().mockResolvedValue({ publicKey }),
+    sign: vi.fn(),
+  };
+  (window as Window & { rabet?: unknown }).rabet = rabet;
+  return rabet;
+}
+
+/** Installs the Hana extension global with a working `send`. */
+function installHana(publicKey = 'GB_HANA') {
+  const hana = {
+    send: vi.fn().mockResolvedValue({ publicKey }),
+  };
+  (window as Window & { hanaWallet?: unknown }).hanaWallet = hana;
+  return hana;
+}
+
 // Ledger's device packages are imported dynamically by the adapter; mock them so
 // the provider test never needs a device (or WebHID).
 const ledgerMocks = vi.hoisted(() => {
@@ -176,17 +207,180 @@ describe('WalletProvider', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     localStorage.clear();
-    // Clear global window properties
-    delete (window as Window & { rabet?: unknown }).rabet;
-    delete (window as Window & { hanaWallet?: unknown }).hanaWallet;
-    delete (window as Window & { xBullSDK?: unknown }).xBullSDK;
+    // Clear global window properties before every case so one test's injected
+    // extension can never make another test's wallet look installed.
+    clearInjectedWalletGlobals();
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
   afterEach(() => {
+    clearInjectedWalletGlobals();
+    localStorage.clear();
     warnSpy.mockRestore();
     errorSpy.mockRestore();
+  });
+
+  it('starts each case without injected wallet globals from another case', () => {
+    const injected = window as Window & {
+      rabet?: unknown;
+      hanaWallet?: unknown;
+      xBullSDK?: unknown;
+    };
+    expect(injected.rabet).toBeUndefined();
+    expect(injected.hanaWallet).toBeUndefined();
+    expect(injected.xBullSDK).toBeUndefined();
+  });
+
+  it('restores the only installed adapter and persists its selection', async () => {
+    vi.mocked(freighter.isConnected).mockResolvedValue({ isConnected: true });
+    vi.mocked(freighter.requestAccess).mockResolvedValue({ address: 'GB_FREIGHTER' });
+    vi.mocked(freighter.getAddress).mockResolvedValue({ address: 'GB_FREIGHTER' });
+
+    const first = render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    await act(async () => {
+      screen.getByText('Connect Freighter').click();
+    });
+    expect(screen.getByTestId('provider').textContent).toBe('freighter');
+    expect(screen.getByTestId('address').textContent).toBe('GB_FREIGHTER');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBe('freighter');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_address')).toBe('GB_FREIGHTER');
+
+    // Simulate a reload: the persisted choice is verified and restored without
+    // another connect call.
+    first.unmount();
+    vi.mocked(freighter.requestAccess).mockClear();
+    render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('connected').textContent).toBe('true');
+    });
+    expect(screen.getByTestId('provider').textContent).toBe('freighter');
+    expect(screen.getByTestId('address').textContent).toBe('GB_FREIGHTER');
+    expect(freighter.requestAccess).not.toHaveBeenCalled();
+  });
+
+  it('selects one adapter when several extensions are installed and restores it on reload', async () => {
+    vi.mocked(freighter.isConnected).mockResolvedValue({ isConnected: true });
+    vi.mocked(freighter.requestAccess).mockResolvedValue({ address: 'GB_FREIGHTER' });
+    const rabet = installRabet();
+    const hana = installHana();
+    const xbull = installXBull();
+
+    const first = render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    await act(async () => {
+      screen.getByText('Connect Hana').click();
+    });
+
+    // Only the chosen adapter is contacted; installed alternatives stay idle.
+    expect(screen.getByTestId('provider').textContent).toBe('hana');
+    expect(screen.getByTestId('address').textContent).toBe('GB_HANA');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBe('hana');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_address')).toBe('GB_HANA');
+    expect(hana.send).toHaveBeenCalledWith('stellar:getPublicKey', undefined);
+    expect(freighter.requestAccess).not.toHaveBeenCalled();
+    expect(rabet.connect).not.toHaveBeenCalled();
+    expect(xbull.getAddress).not.toHaveBeenCalled();
+
+    // Even with all other extensions still installed, reloading restores the
+    // persisted Hana selection rather than picking a different wallet.
+    first.unmount();
+    vi.mocked(freighter.getAddress).mockClear();
+    rabet.connect.mockClear();
+    xbull.getAddress.mockClear();
+    hana.send.mockClear();
+    render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('connected').textContent).toBe('true');
+    });
+    expect(screen.getByTestId('provider').textContent).toBe('hana');
+    expect(screen.getByTestId('address').textContent).toBe('GB_HANA');
+    expect(hana.send).toHaveBeenCalledWith('stellar:getPublicKey', undefined);
+    expect(freighter.getAddress).not.toHaveBeenCalled();
+    expect(rabet.connect).not.toHaveBeenCalled();
+    expect(xbull.getAddress).not.toHaveBeenCalled();
+  });
+
+  it('falls back cleanly when the previously selected adapter is gone', async () => {
+    // Freighter and Hana are installed, but the persisted Rabet extension is not.
+    vi.mocked(freighter.isConnected).mockResolvedValue({ isConnected: true });
+    vi.mocked(freighter.getAddress).mockResolvedValue({ address: 'GB_FREIGHTER' });
+    const hana = installHana();
+    localStorage.setItem('stellar_starter_kit_wallet_provider', 'rabe');
+    localStorage.setItem('stellar_starter_kit_wallet_address', 'GB_RABET');
+
+    render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('restoring').textContent).toBe('false');
+    });
+    expect(screen.getByTestId('connected').textContent).toBe('false');
+    expect(screen.getByTestId('provider').textContent).toBe('null');
+    expect(screen.getByTestId('address').textContent).toBe('null');
+    expect(screen.getByTestId('error').textContent).toBe('null');
+    // The stale selection is cleared instead of silently connecting another
+    // installed wallet.
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBeNull();
+    expect(localStorage.getItem('stellar_starter_kit_wallet_address')).toBeNull();
+    expect(freighter.getAddress).not.toHaveBeenCalled();
+    expect(hana.send).not.toHaveBeenCalled();
+  });
+
+  it('clears the persisted selection on disconnect with several wallets installed', async () => {
+    vi.mocked(freighter.isConnected).mockResolvedValue({ isConnected: true });
+    installHana();
+    const rabet = installRabet();
+    const xbull = installXBull();
+
+    render(
+      <WalletProvider>
+        <TestComponent />
+      </WalletProvider>,
+    );
+
+    await act(async () => {
+      screen.getByText('Connect Rabet').click();
+    });
+    expect(screen.getByTestId('provider').textContent).toBe('rabe');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBe('rabe');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_address')).toBe('GB_RABET');
+
+    await act(async () => {
+      screen.getByText('Disconnect').click();
+    });
+
+    expect(screen.getByTestId('provider').textContent).toBe('null');
+    expect(screen.getByTestId('address').textContent).toBe('null');
+    expect(screen.getByTestId('connected').textContent).toBe('false');
+    expect(localStorage.getItem('stellar_starter_kit_wallet_provider')).toBeNull();
+    expect(localStorage.getItem('stellar_starter_kit_wallet_address')).toBeNull();
+    // Other installed extensions do not become active after the disconnect.
+    expect(freighter.requestAccess).not.toHaveBeenCalled();
+    expect(xbull.getAddress).not.toHaveBeenCalled();
+    expect(rabet.connect).toHaveBeenCalledTimes(1);
   });
 
   it('should initialize with default disconnected state', () => {
