@@ -364,6 +364,98 @@ describe('Modal', () => {
   });
 });
 
+describe('Modal focus trap', () => {
+  function Harness({ children }: { children: React.ReactNode }) {
+    const [open, setOpen] = React.useState(false);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open dialog
+        </button>
+        <Modal open={open} onOpenChange={setOpen} title="Focus trap">
+          {children}
+        </Modal>
+      </>
+    );
+  }
+
+  function openModal() {
+    const trigger = screen.getByRole('button', { name: 'Open dialog' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    return trigger;
+  }
+
+  it('wraps Tab from the last element back to the first', () => {
+    render(
+      <Harness>
+        <button type="button">One</button>
+        <input aria-label="Two" />
+        <button type="button">Three</button>
+      </Harness>,
+    );
+    openModal();
+
+    const first = screen.getByRole('button', { name: 'One' });
+    const last = screen.getByRole('button', { name: 'Three' });
+    expect(document.activeElement).toBe(first);
+
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('pulls focus back inside when something outside receives it', () => {
+    render(
+      <Harness>
+        <button type="button">Inside</button>
+      </Harness>,
+    );
+    const trigger = openModal();
+
+    trigger.focus();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Inside' }));
+  });
+
+  it('closes on Escape and restores focus to the trigger', () => {
+    render(
+      <Harness>
+        <button type="button">Confirm</button>
+        <button type="button">Cancel</button>
+      </Harness>,
+    );
+    const trigger = openModal();
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('keeps focus on the only focusable element in either Tab direction', () => {
+    render(
+      <Harness>
+        <p>Nothing else here is focusable.</p>
+        <button type="button">Only action</button>
+      </Harness>,
+    );
+    const trigger = openModal();
+
+    const only = screen.getByRole('button', { name: 'Only action' });
+    expect(document.activeElement).toBe(only);
+
+    fireEvent.keyDown(only, { key: 'Tab' });
+    expect(document.activeElement).toBe(only);
+    fireEvent.keyDown(only, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(only);
+
+    fireEvent.keyDown(only, { key: 'Escape' });
+    expect(document.activeElement).toBe(trigger);
+  });
+});
+
 describe('StatusBadge', () => {
   it.each([
     ['scheduled', 'Scheduled'],
