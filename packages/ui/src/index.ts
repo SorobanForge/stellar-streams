@@ -63,6 +63,8 @@ export { Popover, Tooltip } from './overlays';
 export type { OverlayAlign, OverlaySide, PopoverProps, TooltipProps } from './overlays';
 export { Header } from './components/Header';
 export { Footer } from './components/Footer';
+export type { FooterProps } from './components/Footer';
+export { getContractVersion } from './components/Footer';
 export { Logo } from './components/Logo';
 export { GithubIcon } from './components/GithubIcon';
 export type { GithubIconProps } from './components/GithubIcon';
