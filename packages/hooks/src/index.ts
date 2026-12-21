@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StreamsClient } from '@stellar-starter-kit/sdk';
-import type { CreateStreamParams, Stream, StreamConfig } from '@stellar-starter-kit/types';
+import type { CreateStreamParams, Stream } from '@stellar-starter-kit/types';
 import { dedupeRequest } from './request-cache.js';
 import { useContractMutation, type MutationOptions, type MutationResult } from './mutation.js';
 import {
@@ -21,7 +21,7 @@ export * from './token-metadata.js';
 // explicitly to keep the barrel free of ambiguous star exports.
 export { isEscrowFinal, useEscrow } from './useEscrow.js';
 export { useStreamConfig } from './useStreamConfig.js';
-export type { UseStreamConfigResult } from './useStreamConfig.js';
+export type { UseStreamConfigOptions, UseStreamConfigResult } from './useStreamConfig.js';
 export type { UseEscrowOptions, UseEscrowResult } from './useEscrow.js';
 export type { MutationOptions, MutationResult, MutationStatus } from './mutation.js';
 

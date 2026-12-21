@@ -2,6 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StreamsClient } from '@stellar-starter-kit/sdk';
 import type { StreamConfig } from '@stellar-starter-kit/types';
 
+export interface UseStreamConfigOptions {
+  /** Extra fetch attempts after the first failure. Defaults to `2`. */
+  retries?: number;
+  /** Delay before the first retry. Each further attempt doubles it. Defaults to `500`. */
+  retryDelayMs?: number;
+  /** Upper bound for the backoff delay. Defaults to `8000`. */
+  maxRetryDelayMs?: number;
+}
+
 export interface UseStreamConfigResult {
   /** Admin, treasury and fee, or `null` before the first read and for an uninitialized contract. */
   config: StreamConfig | null;
@@ -9,6 +18,29 @@ export interface UseStreamConfigResult {
   error: string | null;
   /** Reads the config again, bypassing the cache, and updates it for later readers. */
   refresh: () => Promise<void>;
+}
+
+const DEFAULT_RETRIES = 0;
+const DEFAULT_RETRY_DELAY_MS = 500;
+const DEFAULT_MAX_RETRY_DELAY_MS = 8000;
+
+async function fetchConfigWithRetry(
+  client: StreamsClient,
+  retries: number,
+  retryDelayMs: number,
+  maxRetryDelayMs: number,
+): Promise<StreamConfig | null> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await client.getConfig();
+    } catch (err) {
+      if (attempt >= retries) throw err;
+      const delay = Math.min(retryDelayMs * 2 ** attempt, maxRetryDelayMs);
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
 }
 
 /**
@@ -19,10 +51,16 @@ export interface UseStreamConfigResult {
  */
 let configCache = new WeakMap<StreamsClient, Promise<StreamConfig | null>>();
 
-function readConfig(client: StreamsClient, fresh: boolean): Promise<StreamConfig | null> {
+function readConfig(
+  client: StreamsClient,
+  fresh: boolean,
+  retries: number,
+  retryDelayMs: number,
+  maxRetryDelayMs: number,
+): Promise<StreamConfig | null> {
   const cached = fresh ? undefined : configCache.get(client);
   if (cached) return cached;
-  const pending = client.getConfig();
+  const pending = fetchConfigWithRetry(client, retries, retryDelayMs, maxRetryDelayMs);
   configCache.set(client, pending);
   pending.catch(() => {
     if (configCache.get(client) === pending) configCache.delete(client);
@@ -44,7 +82,13 @@ export function clearStreamConfigCache(): void {
  * while loading and when the contract has not been initialized yet; the
  * latter is not an error.
  */
-export function useStreamConfig(client: StreamsClient | null): UseStreamConfigResult {
+export function useStreamConfig(
+  client: StreamsClient | null,
+  options: UseStreamConfigOptions = {},
+): UseStreamConfigResult {
+  const retries = options.retries ?? DEFAULT_RETRIES;
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const maxRetryDelayMs = options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
   const [config, setConfig] = useState<StreamConfig | null>(null);
   const [loading, setLoading] = useState(client !== null);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +107,7 @@ export function useStreamConfig(client: StreamsClient | null): UseStreamConfigRe
       setLoading(true);
       setError(null);
       try {
-        const next = await readConfig(client, fresh);
+        const next = await readConfig(client, fresh, retries, retryDelayMs, maxRetryDelayMs);
         if (id !== request.current) return;
         setConfig(next);
       } catch (err) {
@@ -74,7 +118,7 @@ export function useStreamConfig(client: StreamsClient | null): UseStreamConfigRe
         if (id === request.current) setLoading(false);
       }
     },
-    [client],
+    [client, retries, retryDelayMs, maxRetryDelayMs],
   );
 
   useEffect(() => {
