@@ -110,6 +110,8 @@ pub struct Stream {
     pub start_time: u64,
     pub end_time: u64,
     pub cliff_time: u64,
+    /// Issue #528: ledger timestamp recorded when the stream was created.
+    pub created_at: u64,
     pub label: String,
     pub reference: String,
     pub cancelled: bool,
@@ -162,6 +164,21 @@ pub struct WithdrawPreview {
     /// Protocol fee that would be sent to the treasury.
     pub fee: i128,
     /// Amount the recipient would actually receive.
+    pub net: i128,
+}
+
+/// What a `cancel` call would refund and leave claimable right now. Issue #529:
+/// the sender-side view of the refund split before committing to `cancel`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CancelPreview {
+    /// Unvested amount that would be refunded to the sender.
+    pub refunded: i128,
+    /// Gross vested remainder that would stay claimable by the recipient.
+    pub claimable: i128,
+    /// Protocol fee `withdraw` would charge on the vested remainder.
+    pub fee: i128,
+    /// Net amount the recipient would receive for the vested remainder.
     pub net: i128,
 }
 
@@ -382,6 +399,7 @@ impl StreamContract {
             start_time,
             end_time,
             cliff_time,
+            created_at: env.ledger().timestamp(),
             label,
             reference,
             cancelled: false,
@@ -495,6 +513,7 @@ impl StreamContract {
                 start_time,
                 end_time,
                 cliff_time,
+                created_at: env.ledger().timestamp(),
                 label: label.clone(),
                 reference: label.clone(),
                 cancelled: false,
