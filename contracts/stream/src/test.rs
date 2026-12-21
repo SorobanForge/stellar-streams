@@ -757,6 +757,7 @@ fn test_create_streams_creates_all_in_order() {
             start_time: 0,
             end_time: 1000,
             cliff_time: 0,
+            created_at: 0,
             label: no_metadata.clone(),
             reference: no_metadata.clone(),
             cancelled: false,
@@ -1351,6 +1352,7 @@ proptest! {
             start_time,
             end_time,
             cliff_time,
+            created_at: 0,
             label: String::from_str(&Env::default(), ""),
             reference: String::from_str(&Env::default(), ""),
             cancelled: false,
@@ -1386,6 +1388,7 @@ proptest! {
             start_time,
             end_time,
             cliff_time,
+            created_at: 0,
             label: String::from_str(&Env::default(), ""),
             reference: String::from_str(&Env::default(), ""),
             cancelled: false,
@@ -1421,6 +1424,7 @@ proptest! {
             start_time,
             end_time,
             cliff_time,
+            created_at: 0,
             label: String::from_str(&Env::default(), ""),
             reference: String::from_str(&Env::default(), ""),
             cancelled: false,
@@ -1454,6 +1458,7 @@ proptest! {
             start_time,
             end_time,
             cliff_time,
+            created_at: 0,
             label: String::from_str(&Env::default(), ""),
             reference: String::from_str(&Env::default(), ""),
             cancelled: false,
@@ -1487,6 +1492,7 @@ proptest! {
             start_time,
             end_time,
             cliff_time,
+            created_at: 0,
             label: String::from_str(&Env::default(), ""),
             reference: String::from_str(&Env::default(), ""),
             cancelled: false,
@@ -2504,6 +2510,152 @@ fn test_preview_withdraw_reports_paused_and_unknown_streams() {
     assert_eq!(client.try_preview_withdraw(&id), Err(Ok(StreamError::StreamPaused)));
 
     assert_eq!(client.try_preview_withdraw(&99), Err(Ok(StreamError::StreamNotFound)));
+}
+
+// ==================== Issue #528: created_at tests ====================
+
+#[test]
+fn test_create_stream_records_created_at_and_views_return_it() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 2000);
+
+    advance_time(&env, 250);
+    let id1 = create(&env, &client, &sender, &recipient, &token.id, 1000, 250, 1250, 250);
+    let id2 = create(&env, &client, &sender, &recipient, &token.id, 1000, 250, 1250, 250);
+
+    // The creation timestamp is the ledger timestamp at the create call.
+    assert_eq!(client.get_stream(&id1).unwrap().created_at, 250);
+    let both = client.get_streams(&Vec::from_array(&env, [id2, id1]));
+    assert_eq!(both.get(0).unwrap().unwrap().created_at, 250);
+    assert_eq!(both.get(1).unwrap().unwrap().created_at, 250);
+}
+
+#[test]
+fn test_created_at_survives_every_update() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 2000);
+
+    advance_time(&env, 100);
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 100, 1100, 100);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    // top_up extends the schedule but keeps the original creation time.
+    client.top_up(&id, &100);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    let label = String::from_str(&env, "Invoice");
+    let reference = String::from_str(&env, "INV-1");
+    client.set_metadata(&id, &sender, &label, &reference);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    let new_recipient = account(&env);
+    client.transfer_recipient(&id, &recipient, &new_recipient);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    // reduce_stream, pause, resume, withdraw and cancel all resave the struct.
+    advance_time(&env, 100);
+    client.reduce_stream(&id, &900);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    client.pause(&id);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+    advance_time(&env, 50);
+    client.resume(&id);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    advance_time(&env, 100);
+    client.withdraw(&id);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    client.cancel(&id);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+}
+
+// ==================== Issue #529: preview_cancel tests ====================
+
+#[test]
+fn test_preview_cancel_matches_balances_after_cancel() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+    let admin = account(&env);
+    let treasury = account(&env);
+    client.initialize(&admin, &treasury, &0);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 300);
+
+    let preview = client.preview_cancel(&id);
+    assert_eq!(preview, CancelPreview { refunded: 700, claimable: 300, fee: 0, net: 300 });
+
+    let sender_before = token.balance(&sender);
+    client.cancel(&id);
+
+    // The preview matches what the real cancel leaves behind.
+    assert_eq!(token.balance(&sender) - sender_before, preview.refunded);
+    assert_eq!(client.claimable(&id), preview.claimable);
+    assert_eq!(client.withdraw(&id), preview.net);
+    assert_eq!(token.balance(&recipient), preview.net);
+}
+
+#[test]
+fn test_preview_cancel_with_fee_and_prior_withdrawal() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 10_000);
+    let admin = account(&env);
+    let treasury = account(&env);
+    client.initialize(&admin, &treasury, &250); // 2.5%
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 10_000, 0, 10_000, 0);
+    advance_time(&env, 1_000);
+    // Withdraw 1000 gross first so the remainder excludes the already-paid part.
+    assert_eq!(client.withdraw(&id), 975);
+    assert_eq!(token.balance(&treasury), 25);
+    advance_time(&env, 4_000);
+
+    let preview = client.preview_cancel(&id);
+    assert_eq!(preview, CancelPreview { refunded: 5_000, claimable: 4_000, fee: 100, net: 3_900 });
+
+    let sender_before = token.balance(&sender);
+    client.cancel(&id);
+    assert_eq!(token.balance(&sender) - sender_before, preview.refunded);
+    assert_eq!(client.claimable(&id), preview.claimable);
+    assert_eq!(client.withdraw(&id), preview.net);
+    assert_eq!(token.balance(&recipient), 975 + preview.net);
+    assert_eq!(token.balance(&treasury), 25 + preview.fee);
+}
+
+#[test]
+fn test_preview_cancel_handles_paused_cancelled_and_unknown_streams() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+    let admin = account(&env);
+    let treasury = account(&env);
+    client.initialize(&admin, &treasury, &0);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 300);
+    client.pause(&id);
+
+    // The remainder cannot be withdrawn while actively paused, matching the
+    // withdraw path.
+    assert_eq!(client.try_preview_cancel(&id), Err(Ok(StreamError::StreamPaused)));
+    assert_eq!(client.try_preview_cancel(&99), Err(Ok(StreamError::StreamNotFound)));
+
+    // Once cancelled, the preview reports a zero refund instead of erroring.
+    client.cancel(&id);
+    let cancelled = client.preview_cancel(&id);
+    assert_eq!(cancelled.refunded, 0);
+    assert_eq!(cancelled.claimable, client.claimable(&id));
 }
 
 // ==================== Issue #295: withdraw_to tests ====================

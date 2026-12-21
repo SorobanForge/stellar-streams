@@ -110,6 +110,8 @@ pub struct Stream {
     pub start_time: u64,
     pub end_time: u64,
     pub cliff_time: u64,
+    /// Issue #528: ledger timestamp recorded when the stream was created.
+    pub created_at: u64,
     pub label: String,
     pub reference: String,
     pub cancelled: bool,
@@ -160,6 +162,21 @@ pub struct WithdrawPreview {
     /// Protocol fee that would be sent to the treasury.
     pub fee: i128,
     /// Amount the recipient would actually receive.
+    pub net: i128,
+}
+
+/// What a `cancel` call would refund and leave claimable right now. Issue #529:
+/// the sender-side view of the refund split before committing to `cancel`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CancelPreview {
+    /// Unvested amount that would be refunded to the sender.
+    pub refunded: i128,
+    /// Gross vested remainder that would stay claimable by the recipient.
+    pub claimable: i128,
+    /// Protocol fee `withdraw` would charge on the vested remainder.
+    pub fee: i128,
+    /// Net amount the recipient would receive for the vested remainder.
     pub net: i128,
 }
 
@@ -367,6 +384,7 @@ impl StreamContract {
             start_time,
             end_time,
             cliff_time,
+            created_at: env.ledger().timestamp(),
             label,
             reference,
             cancelled: false,
@@ -479,6 +497,7 @@ impl StreamContract {
                 start_time,
                 end_time,
                 cliff_time,
+                created_at: env.ledger().timestamp(),
                 label: label.clone(),
                 reference: label.clone(),
                 cancelled: false,
@@ -1019,6 +1038,44 @@ impl StreamContract {
         }
         let split = withdraw_split(&env, claimable)?;
         Ok(WithdrawPreview { gross: claimable, fee: split.fee, net: split.net })
+    }
+
+    /// Preview what [`StreamContract::cancel`] would do right now: the amount
+    /// refunded to the sender and the vested remainder that stays claimable by
+    /// the recipient. Issue #529.
+    ///
+    /// The vested remainder uses the same pause-aware vesting and protocol fee
+    /// split as [`StreamContract::withdraw`], so an actively paused stream
+    /// returns [`StreamError::StreamPaused`] and the fee matches the eventual
+    /// payout. A cancelled stream reports a zero refund instead of erroring.
+    pub fn preview_cancel(env: Env, stream_id: u64) -> Result<CancelPreview, StreamError> {
+        let stream: Stream = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Stream(stream_id))
+            .ok_or(StreamError::StreamNotFound)?;
+        let now = env.ledger().timestamp();
+        if stream.cancelled {
+            let claimable = (stream.total_amount - stream.withdrawn).max(0);
+            let (fee, net) = if claimable == 0 {
+                (0, 0)
+            } else {
+                let split = withdraw_split(&env, claimable)?;
+                (split.fee, split.net)
+            };
+            return Ok(CancelPreview { refunded: 0, claimable, fee, net });
+        }
+        if is_actively_paused(&stream, now) {
+            return Err(StreamError::StreamPaused);
+        }
+        let vested = vested_amount(&stream, now);
+        let refunded = stream.total_amount - vested;
+        let claimable = (vested - stream.withdrawn).max(0);
+        if claimable == 0 {
+            return Ok(CancelPreview { refunded, claimable: 0, fee: 0, net: 0 });
+        }
+        let split = withdraw_split(&env, claimable)?;
+        Ok(CancelPreview { refunded, claimable, fee: split.fee, net: split.net })
     }
 
     /// Fetch a stream by id.

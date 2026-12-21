@@ -69,6 +69,8 @@ function makeStream(overrides: Partial<Stream> = {}): Stream {
     label: '',
     reference: '',
     cancelled: false,
+    pausedAt: null,
+    totalPaused: 0,
     ...overrides,
   };
 }
@@ -265,6 +267,7 @@ describe('domain normalizers', () => {
     });
     expect(running.pausedAt).toBeNull();
     expect(running.totalPaused).toBe(0);
+    expect(isStream({ ...rawStream, paused_at: null, total_paused: 0n })).toBe(true);
 
     const paused = normalizeStream({
       ...rawStream,
@@ -273,7 +276,9 @@ describe('domain normalizers', () => {
     });
     expect(paused.pausedAt).toBe(1_500);
     expect(paused.totalPaused).toBe(120);
+    expect(isStream({ ...rawStream, paused_at: 1_500n, total_paused: 120n })).toBe(true);
 
+    // A response from a deployment that predates the pause fields still works.
     const legacy = normalizeStream(rawStream);
     expect(legacy.pausedAt).toBeNull();
     expect(legacy.totalPaused).toBe(0);
