@@ -11,7 +11,8 @@ imported by shipped code, so it is never bundled into the app.
 ## What you get
 
 - `createFakeTransport(options?)` — replaces `SorobanRpc.Server`'s five RPC methods with
-  canned, in-memory answers.
+  canned, in-memory answers, plus `respondWith`, `failWithTimeout`, `failSimulation`, `reset`, and
+  `restore`.
 - `createTestClient(factory, options?)` — builds clients with test-safe defaults on one shared
   transport, and returns `{ client, transport, withClient, restore }`.
 - `streamFixture` / `escrowFixture` / `splitFixture` — domain values with every field set, plus
@@ -83,7 +84,8 @@ const harness = createTestClient((config) => new StreamsClient(config));
 const fast = harness.withClient({ pollIntervalMs: 1, pollTimeoutMs: 50 });
 ```
 
-Call `harness.restore()` (or `vi.restoreAllMocks()` in `afterEach`) when the
+Call `transport.reset()` between tests to clear recorded calls and restore healthy defaults after
+failure injection, and call `harness.restore()` (or `vi.restoreAllMocks()` in `afterEach`) when the
 test file is done so the real `SorobanRpc.Server` methods come back.
 
 ## Example: fake Horizon server

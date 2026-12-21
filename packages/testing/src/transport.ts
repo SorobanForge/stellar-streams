@@ -33,28 +33,19 @@ export interface FakeTransportOptions {
  */
 export type FakeTransport = ReturnType<typeof createFakeTransport>;
 
+function createTimeoutError(message = 'RPC request timed out'): Error {
+  return Object.assign(new Error(message), { name: 'TimeoutError', code: 'ETIMEDOUT' });
+}
+
 export function createFakeTransport(options: FakeTransportOptions = {}) {
   const proto = SorobanRpc.Server.prototype;
   const hash = options.hash ?? DEFAULT_TX_HASH;
 
-  const getAccount = vi.spyOn(proto, 'getAccount').mockImplementation(async (address: string) => {
-    const sequence = options.accountSequence ?? DEFAULT_ACCOUNT_SEQUENCE;
-    return new Account(address, sequence);
-  });
-  const simulateTransaction = vi
-    .spyOn(proto, 'simulateTransaction')
-    .mockResolvedValue(simulationSuccess(options.simulationResult ?? xdr.ScVal.scvVoid()));
-  const prepareTransaction = vi
-    .spyOn(proto, 'prepareTransaction')
-    .mockImplementation(async (tx) => tx as Awaited<ReturnType<typeof proto.prepareTransaction>>);
-  const sendTransaction = vi
-    .spyOn(proto, 'sendTransaction')
-    .mockResolvedValue(sendResponse(options.sendStatus ?? 'PENDING', { hash }));
-  const getTransaction = vi.spyOn(proto, 'getTransaction').mockResolvedValue(
-    txResponse(options.transactionStatus ?? SorobanRpc.Api.GetTransactionStatus.SUCCESS, {
-      txHash: hash,
-    }),
-  );
+  const getAccount = vi.spyOn(proto, 'getAccount');
+  const simulateTransaction = vi.spyOn(proto, 'simulateTransaction');
+  const prepareTransaction = vi.spyOn(proto, 'prepareTransaction');
+  const sendTransaction = vi.spyOn(proto, 'sendTransaction');
+  const getTransaction = vi.spyOn(proto, 'getTransaction');
 
   const spies = [
     getAccount,
@@ -64,6 +55,27 @@ export function createFakeTransport(options: FakeTransportOptions = {}) {
     getTransaction,
   ];
 
+  const applyHealthyDefaults = () => {
+    getAccount.mockImplementation(async (address: string) => {
+      const sequence = options.accountSequence ?? DEFAULT_ACCOUNT_SEQUENCE;
+      return new Account(address, sequence);
+    });
+    simulateTransaction.mockResolvedValue(
+      simulationSuccess(options.simulationResult ?? xdr.ScVal.scvVoid()),
+    );
+    prepareTransaction.mockImplementation(
+      async (tx) => tx as Awaited<ReturnType<typeof proto.prepareTransaction>>,
+    );
+    sendTransaction.mockResolvedValue(sendResponse(options.sendStatus ?? 'PENDING', { hash }));
+    getTransaction.mockResolvedValue(
+      txResponse(options.transactionStatus ?? SorobanRpc.Api.GetTransactionStatus.SUCCESS, {
+        txHash: hash,
+      }),
+    );
+  };
+
+  applyHealthyDefaults();
+
   return {
     getAccount,
     simulateTransaction,
@@ -72,8 +84,11 @@ export function createFakeTransport(options: FakeTransportOptions = {}) {
     getTransaction,
     /** Total RPC round trips recorded since the transport was created or reset. */
     calls: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0),
-    /** Clears recorded calls without changing the canned answers. */
-    reset: () => spies.forEach((spy) => spy.mockClear()),
+    /** Clears recorded calls and resets every RPC method back to its healthy default. */
+    reset: () => {
+      spies.forEach((spy) => spy.mockReset());
+      applyHealthyDefaults();
+    },
     /** Restores the real `SorobanRpc.Server` methods. */
     restore: () => spies.forEach((spy) => spy.mockRestore()),
     /**
@@ -82,6 +97,20 @@ export function createFakeTransport(options: FakeTransportOptions = {}) {
      */
     respondWith: (results: Record<string, xdr.ScVal>) => {
       simulateTransaction.mockImplementation(simulateByMethod(results));
+    },
+    /**
+     * Forces every RPC call on this transport to reject with a timeout error
+     * until {@link FakeTransport.reset} is called.
+     */
+    failWithTimeout: (error: Error = createTimeoutError()) => {
+      spies.forEach((spy) => spy.mockRejectedValue(error));
+    },
+    /**
+     * Forces `simulateTransaction` to resolve with a diagnostic
+     * {@link simulationError} response until {@link FakeTransport.reset} is called.
+     */
+    failSimulation: (error: string, events: xdr.DiagnosticEvent[] = []) => {
+      simulateTransaction.mockResolvedValue(simulationError(error, events));
     },
   };
 }
@@ -99,12 +128,12 @@ export function simulationSuccess(retval: xdr.ScVal) {
   } as unknown as SorobanRpc.Api.SimulateTransactionResponse;
 }
 
-/** A failed simulation whose RPC error message is `error`. */
-export function simulationError(error: string) {
+/** A failed simulation whose RPC error message is `error`, with optional diagnostic events. */
+export function simulationError(error: string, events: xdr.DiagnosticEvent[] = []) {
   return {
     id: '1',
     latestLedger: 1,
-    events: [],
+    events,
     _parsed: true,
     error,
   } as unknown as SorobanRpc.Api.SimulateTransactionErrorResponse;
