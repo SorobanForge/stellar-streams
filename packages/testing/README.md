@@ -10,9 +10,10 @@ imported by shipped code, so it is never bundled into the app.
 
 ## What you get
 
-- `createFakeTransport(options?)` — replaces `SorobanRpc.Server`'s five RPC methods with
-  canned, in-memory answers, plus `respondWith`, `failWithTimeout`, `failSimulation`, `reset`, and
-  `restore`.
+- `createFakeTransport(options?)` — replaces `SorobanRpc.Server`'s RPC methods with
+  canned, in-memory answers, on a deterministic ledger clock
+  (`setLedgerTime(timestamp)` / `getLedgerTime()`), plus `respondWith`,
+  `failWithTimeout`, `failSimulation`, `reset`, and `restore`.
 - `createTestClient(factory, options?)` — builds clients with test-safe defaults on one shared
   transport, and returns `{ client, transport, withClient, restore }`.
 - `streamFixture` / `escrowFixture` / `splitFixture` — domain values with every field set, plus
@@ -38,6 +39,19 @@ void return value, `prepareTransaction` → the transaction unchanged,
 `sendTransaction` → `PENDING`, `getTransaction` → `SUCCESS` and hash `abc123`.
 Every method stays a `vi.fn`, so a single call can still be overridden with
 `mockResolvedValueOnce` / `mockRejectedValueOnce`.
+
+Ledger time never comes from the wall clock. Responses report close time `0`
+(or the `ledgerTime` option, in Unix seconds) until
+`transport.setLedgerTime(timestamp)` moves the clock; then `getLatestLedger`,
+simulations, `sendTransaction`, and `getTransaction` all report that time
+until it changes again. A vesting test steps across its boundary explicitly:
+
+```ts
+transport.setLedgerTime(stream.cliffTime - 1);
+// claimable is still zero…
+transport.setLedgerTime(stream.cliffTime);
+// …and now the cliff has passed, deterministically.
+```
 
 ## Example test
 

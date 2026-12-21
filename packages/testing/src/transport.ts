@@ -6,6 +6,14 @@ import { vi } from 'vitest';
 export const DEFAULT_ACCOUNT_SEQUENCE = '100';
 /** The hash every fake submission answers with unless overridden. */
 export const DEFAULT_TX_HASH = 'abc123';
+/** The ledger sequence fake ledger responses report. */
+export const DEFAULT_LEDGER_SEQUENCE = 1;
+/**
+ * The ledger close time (Unix seconds) fake responses report until
+ * `setLedgerTime` moves the clock. Zero, never the wall clock, so a test
+ * that does not set a time is still deterministic.
+ */
+export const DEFAULT_LEDGER_TIME = 0;
 
 export interface FakeTransportOptions {
   /** Sequence number of the accounts `getAccount` returns. Defaults to `100`. */
@@ -18,16 +26,35 @@ export interface FakeTransportOptions {
   transactionStatus?: SorobanRpc.Api.GetTransactionStatus;
   /** Return value of a simulation that `respondWith` does not answer. Defaults to void. */
   simulationResult?: xdr.ScVal;
+  /**
+   * Ledger close time (Unix seconds) responses report until `setLedgerTime`
+   * changes it. Defaults to {@link DEFAULT_LEDGER_TIME}.
+   */
+  ledgerTime?: number;
+}
+
+/** Rejects a ledger time that is not a whole Unix timestamp in seconds. */
+function assertLedgerTime(timestamp: number): void {
+  if (!Number.isSafeInteger(timestamp) || timestamp < 0) {
+    throw new RangeError(
+      `Ledger time must be a non-negative integer Unix timestamp in seconds, got ${timestamp}.`,
+    );
+  }
 }
 
 /**
  * An in-memory replacement for `SorobanRpc.Server`.
  *
- * Constructing one swaps the five RPC methods the SDK (and the dashboard) call
+ * Constructing one swaps the RPC methods the SDK (and the dashboard) call
  * for equivalents backed by canned responses, so code under test runs
  * unchanged — no network, no fixtures on disk, no prototype stubs to hand-roll.
  * Every method stays a `vi.fn`, so a test can still override a single call with
  * `mockResolvedValueOnce`/`mockRejectedValueOnce` and assert on `mock.calls`.
+ *
+ * Ledger time is deterministic: responses report {@link DEFAULT_LEDGER_TIME}
+ * (or the `ledgerTime` option) until `setLedgerTime(timestamp)` moves the
+ * clock, and then report that time until it changes again. Tests that care
+ * about a vesting boundary set the clock instead of reading `Date.now`.
  *
  * Call `restore()` (or `vi.restoreAllMocks()`) when the test file is done.
  */
@@ -40,12 +67,15 @@ function createTimeoutError(message = 'RPC request timed out'): Error {
 export function createFakeTransport(options: FakeTransportOptions = {}) {
   const proto = SorobanRpc.Server.prototype;
   const hash = options.hash ?? DEFAULT_TX_HASH;
+  let ledgerTime = options.ledgerTime ?? DEFAULT_LEDGER_TIME;
+  assertLedgerTime(ledgerTime);
 
   const getAccount = vi.spyOn(proto, 'getAccount');
   const simulateTransaction = vi.spyOn(proto, 'simulateTransaction');
   const prepareTransaction = vi.spyOn(proto, 'prepareTransaction');
   const sendTransaction = vi.spyOn(proto, 'sendTransaction');
   const getTransaction = vi.spyOn(proto, 'getTransaction');
+  const getLatestLedger = vi.spyOn(proto, 'getLatestLedger');
 
   const spies = [
     getAccount,
@@ -53,6 +83,7 @@ export function createFakeTransport(options: FakeTransportOptions = {}) {
     prepareTransaction,
     sendTransaction,
     getTransaction,
+    getLatestLedger,
   ];
 
   const applyHealthyDefaults = () => {
@@ -60,17 +91,31 @@ export function createFakeTransport(options: FakeTransportOptions = {}) {
       const sequence = options.accountSequence ?? DEFAULT_ACCOUNT_SEQUENCE;
       return new Account(address, sequence);
     });
-    simulateTransaction.mockResolvedValue(
-      simulationSuccess(options.simulationResult ?? xdr.ScVal.scvVoid()),
+    simulateTransaction.mockImplementation(async () =>
+      simulationSuccess(options.simulationResult ?? xdr.ScVal.scvVoid(), ledgerTime),
     );
     prepareTransaction.mockImplementation(
       async (tx) => tx as Awaited<ReturnType<typeof proto.prepareTransaction>>,
     );
-    sendTransaction.mockResolvedValue(sendResponse(options.sendStatus ?? 'PENDING', { hash }));
-    getTransaction.mockResolvedValue(
+    sendTransaction.mockImplementation(async () =>
+      sendResponse(options.sendStatus ?? 'PENDING', { hash, latestLedgerCloseTime: ledgerTime }),
+    );
+    getTransaction.mockImplementation(async () =>
       txResponse(options.transactionStatus ?? SorobanRpc.Api.GetTransactionStatus.SUCCESS, {
         txHash: hash,
+        latestLedgerCloseTime: ledgerTime,
       }),
+    );
+    getLatestLedger.mockImplementation(
+      async () =>
+        ({
+          id: 'ledger-hash',
+          sequence: DEFAULT_LEDGER_SEQUENCE,
+          protocolVersion: '22',
+          closeTime: String(ledgerTime),
+          headerXdr: undefined,
+          metadataXdr: undefined,
+        }) as unknown as SorobanRpc.Api.GetLatestLedgerResponse,
     );
   };
 
@@ -82,6 +127,18 @@ export function createFakeTransport(options: FakeTransportOptions = {}) {
     prepareTransaction,
     sendTransaction,
     getTransaction,
+    getLatestLedger,
+    /**
+     * Sets the ledger close time (Unix seconds) every later response
+     * reports, until it is set again. Throws on a negative or fractional
+     * timestamp rather than silently reporting a time no ledger could have.
+     */
+    setLedgerTime: (timestamp: number) => {
+      assertLedgerTime(timestamp);
+      ledgerTime = timestamp;
+    },
+    /** The ledger close time responses currently report, in Unix seconds. */
+    getLedgerTime: () => ledgerTime,
     /** Total RPC round trips recorded since the transport was created or reset. */
     calls: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0),
     /** Clears recorded calls and resets every RPC method back to its healthy default. */
@@ -96,7 +153,7 @@ export function createFakeTransport(options: FakeTransportOptions = {}) {
      * method name, e.g. `respondWith({ get_stream: streamScVal() })`.
      */
     respondWith: (results: Record<string, xdr.ScVal>) => {
-      simulateTransaction.mockImplementation(simulateByMethod(results));
+      simulateTransaction.mockImplementation(simulateByMethod(results, () => ledgerTime));
     },
     /**
      * Forces every RPC call on this transport to reject with a timeout error
@@ -110,16 +167,20 @@ export function createFakeTransport(options: FakeTransportOptions = {}) {
      * {@link simulationError} response until {@link FakeTransport.reset} is called.
      */
     failSimulation: (error: string, events: xdr.DiagnosticEvent[] = []) => {
-      simulateTransaction.mockResolvedValue(simulationError(error, events));
+      simulateTransaction.mockImplementation(async () =>
+        simulationError(error, events, ledgerTime),
+      );
     },
   };
 }
 
-/** A successful simulation whose return value is `retval`. */
-export function simulationSuccess(retval: xdr.ScVal) {
+/** A successful simulation whose return value is `retval`, at `ledgerTime`. */
+export function simulationSuccess(retval: xdr.ScVal, ledgerTime: number = DEFAULT_LEDGER_TIME) {
+  assertLedgerTime(ledgerTime);
   return {
     id: '1',
-    latestLedger: 1,
+    latestLedger: DEFAULT_LEDGER_SEQUENCE,
+    latestLedgerCloseTime: ledgerTime,
     events: [],
     _parsed: true,
     transactionData: new SorobanDataBuilder(),
@@ -128,11 +189,20 @@ export function simulationSuccess(retval: xdr.ScVal) {
   } as unknown as SorobanRpc.Api.SimulateTransactionResponse;
 }
 
-/** A failed simulation whose RPC error message is `error`, with optional diagnostic events. */
-export function simulationError(error: string, events: xdr.DiagnosticEvent[] = []) {
+/**
+ * A failed simulation whose RPC error message is `error`, with optional
+ * diagnostic events, at `ledgerTime`.
+ */
+export function simulationError(
+  error: string,
+  events: xdr.DiagnosticEvent[] = [],
+  ledgerTime: number = DEFAULT_LEDGER_TIME,
+) {
+  assertLedgerTime(ledgerTime);
   return {
     id: '1',
-    latestLedger: 1,
+    latestLedger: DEFAULT_LEDGER_SEQUENCE,
+    latestLedgerCloseTime: ledgerTime,
     events,
     _parsed: true,
     error,
@@ -143,7 +213,13 @@ export function sendResponse(
   status: SorobanRpc.Api.SendTransactionStatus,
   extra: Partial<SorobanRpc.Api.SendTransactionResponse> = {},
 ): SorobanRpc.Api.SendTransactionResponse {
-  return { status, hash: DEFAULT_TX_HASH, latestLedger: 1, latestLedgerCloseTime: 0, ...extra };
+  return {
+    status,
+    hash: DEFAULT_TX_HASH,
+    latestLedger: DEFAULT_LEDGER_SEQUENCE,
+    latestLedgerCloseTime: DEFAULT_LEDGER_TIME,
+    ...extra,
+  };
 }
 
 export function txResponse(
@@ -153,7 +229,10 @@ export function txResponse(
   return {
     status,
     txHash: DEFAULT_TX_HASH,
-    latestLedger: 1,
+    latestLedger: DEFAULT_LEDGER_SEQUENCE,
+    latestLedgerCloseTime: DEFAULT_LEDGER_TIME,
+    oldestLedger: DEFAULT_LEDGER_SEQUENCE,
+    oldestLedgerCloseTime: DEFAULT_LEDGER_TIME,
     ...extra,
   } as unknown as SorobanRpc.Api.GetTransactionResponse;
 }
@@ -214,12 +293,19 @@ export function invokedCall(tx: unknown): { contractId: string; method: string }
   };
 }
 
-/** Answers each simulated call with the ScVal registered for its method name. */
-export function simulateByMethod(results: Record<string, xdr.ScVal>) {
+/**
+ * Answers each simulated call with the ScVal registered for its method name.
+ * `ledgerTime` may be a fixed timestamp or a getter read per call, which is
+ * how the fake transport keeps simulations on its deterministic clock.
+ */
+export function simulateByMethod(
+  results: Record<string, xdr.ScVal>,
+  ledgerTime: number | (() => number) = DEFAULT_LEDGER_TIME,
+) {
   return async (tx: Parameters<SorobanRpc.Server['simulateTransaction']>[0]) => {
     const { method } = invokedCall(tx);
     const retval = results[method];
     if (!retval) throw new Error(`Unexpected simulation of ${method}`);
-    return simulationSuccess(retval);
+    return simulationSuccess(retval, typeof ledgerTime === 'function' ? ledgerTime() : ledgerTime);
   };
 }
