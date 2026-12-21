@@ -4,7 +4,7 @@ use super::*;
 use soroban_sdk::{
     testutils::{
         storage::{Instance as _, Persistent as _},
-        Events as _, Ledger,
+        Events as _, Ledger, MockAuth, MockAuthInvoke,
     },
     vec, Env, Event, IntoVal, TryIntoVal,
 };
@@ -1349,4 +1349,143 @@ fn test_fund_escrow_twice_does_not_pull_tokens_again() {
     let after = client.get_escrow(&1).unwrap();
     assert_eq!(after.amount, before.amount);
     assert_eq!(after.status, before.status);
+}
+
+// ==================== Issue #306: extend_deadline tests ====================
+
+#[test]
+fn test_extend_deadline_requires_both_payer_and_payee_auth() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    let client = register(&env);
+
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    let before = client.get_escrow(&1).unwrap();
+    let events_before = env.events().all();
+
+    let new_deadline = 2000u64;
+    let args: Vec<Val> = Vec::from_array(
+        &env,
+        [1u64.into_val(&env), payer.clone().into_val(&env), new_deadline.into_val(&env)],
+    );
+
+    // Payer alone authorizes the call: the missing payee signature must fail.
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "extend_deadline",
+            args,
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client.try_extend_deadline(&1, &payer, &new_deadline).is_err());
+
+    // Payee alone authorizes the call: the missing payer signature must fail.
+    let payee_args: Vec<Val> = Vec::from_array(
+        &env,
+        [1u64.into_val(&env), payee.clone().into_val(&env), new_deadline.into_val(&env)],
+    );
+    env.mock_auths(&[MockAuth {
+        address: &payee,
+        invoke: &MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "extend_deadline",
+            args: payee_args,
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client.try_extend_deadline(&1, &payee, &new_deadline).is_err());
+
+    // Neither failed attempt changed the deadline or emitted an event.
+    assert_eq!(client.get_escrow(&1).unwrap(), before);
+    assert_eq!(env.events().all(), events_before);
+}
+
+#[test]
+fn test_extend_deadline_rejects_earlier_or_equal_deadline() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    let client = register(&env);
+
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    let before = client.get_escrow(&1).unwrap();
+    let events_before = env.events().all();
+
+    assert_eq!(client.try_extend_deadline(&1, &payer, &999), Err(Ok(EscrowError::InvalidDeadline)));
+    assert_eq!(
+        client.try_extend_deadline(&1, &payer, &1000),
+        Err(Ok(EscrowError::InvalidDeadline))
+    );
+    assert_eq!(client.get_escrow(&1).unwrap(), before);
+    assert_eq!(env.events().all(), events_before);
+}
+
+#[test]
+fn test_extend_deadline_extends_created_and_funded_escrows() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    let payee = account(&env);
+    let arbiter = account(&env);
+    token.mint(&payer, 1000);
+    let client = register(&env);
+
+    // A Created escrow can be extended by the payer.
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.extend_deadline(&1, &payer, &2000);
+    assert_eq!(
+        env.events().all().filter_by_contract(&client.address),
+        [EscrowDeadlineExtended { id: 1, old_deadline: 1000, new_deadline: 2000 }
+            .to_xdr(&env, &client.address)],
+    );
+    assert_eq!(client.get_escrow(&1).unwrap().deadline, 2000);
+
+    // A Funded escrow can be extended by the payee.
+    client.create_escrow(&payer, &payee, &arbiter, &token.id, &500, &1000);
+    client.fund_escrow(&2);
+    client.extend_deadline(&2, &payee, &3000);
+    assert_eq!(
+        env.events().all().filter_by_contract(&client.address),
+        [EscrowDeadlineExtended { id: 2, old_deadline: 1000, new_deadline: 3000 }
+            .to_xdr(&env, &client.address)],
+    );
+    assert_eq!(client.get_escrow(&2).unwrap().deadline, 3000);
+
+    // A third party cannot submit an extension even with both parties' auth.
+    let outsider = account(&env);
+    assert_eq!(
+        client.try_extend_deadline(&2, &outsider, &4000),
+        Err(Ok(EscrowError::UnauthorizedOperation))
+    );
+
+    // Finalized escrows can no longer be extended.
+    client.release_escrow(&2, &payer);
+    assert_eq!(
+        client.try_extend_deadline(&2, &payer, &4000),
+        Err(Ok(EscrowError::InvalidStateTransition))
+    );
+    assert_eq!(client.get_escrow(&2).unwrap().deadline, 3000);
+}
+
+#[test]
+fn test_extend_deadline_unknown_escrow() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = register(&env);
+    let caller = account(&env);
+
+    assert_eq!(
+        client.try_extend_deadline(&99, &caller, &2000),
+        Err(Ok(EscrowError::EscrowNotFound))
+    );
 }

@@ -136,6 +136,8 @@ pub enum DataKey {
     Admin,
     Treasury,
     FeeBps,
+    /// Issue #525: stream ids held by each recipient, in creation order.
+    RecipientStreams(Address),
 }
 
 /// Both vesting numbers of a stream, computed from a single storage read.
@@ -211,6 +213,19 @@ pub struct StreamReduced {
     pub new_total: i128,
     /// The difference refunded to the sender.
     pub refunded: i128,
+}
+
+/// Emitted when the sender brings a stream's end time forward.
+#[contractevent(topics = ["stream", "shortened"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StreamShortened {
+    #[topic]
+    pub id: u64,
+    pub sender: Address,
+    /// The stream's previous end time.
+    pub old_end_time: u64,
+    /// The stream's new end time.
+    pub new_end_time: u64,
 }
 
 /// Emitted when the admin changes the protocol fee.
@@ -378,6 +393,7 @@ impl StreamContract {
         env.storage().persistent().set(&key, &stream);
         env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
         env.storage().instance().extend_ttl(LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+        add_recipient_stream(&env, &stream.recipient, id);
 
         StreamCreated {
             id,
@@ -489,6 +505,7 @@ impl StreamContract {
             let key = DataKey::Stream(id);
             env.storage().persistent().set(&key, &stream);
             env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+            add_recipient_stream(&env, &stream.recipient, id);
 
             StreamCreated {
                 id,
@@ -621,6 +638,46 @@ impl StreamContract {
         Ok(())
     }
 
+    /// Bring a stream's end time forward without changing its total.
+    ///
+    /// Only the stream's sender may call this, and only while the stream is not
+    /// cancelled. `new_end` must be after `start_time`, at or after the cliff,
+    /// and earlier than the current end time. Funds that have already vested
+    /// stay vested and claimable under the shortened schedule.
+    pub fn shorten_stream(env: Env, stream_id: u64, new_end: u64) -> Result<(), StreamError> {
+        let key = DataKey::Stream(stream_id);
+        let mut stream: Stream =
+            env.storage().persistent().get(&key).ok_or(StreamError::StreamNotFound)?;
+
+        stream.sender.require_auth();
+
+        if stream.cancelled {
+            return Err(StreamError::AlreadyCancelled);
+        }
+        if new_end <= stream.start_time || new_end >= stream.end_time {
+            return Err(StreamError::InvalidTimeRange);
+        }
+        if new_end < stream.cliff_time {
+            return Err(StreamError::InvalidCliff);
+        }
+
+        let old_end_time = stream.end_time;
+        stream.end_time = new_end;
+        env.storage().persistent().set(&key, &stream);
+        env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+        env.storage().instance().extend_ttl(LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+
+        StreamShortened {
+            id: stream_id,
+            sender: stream.sender.clone(),
+            old_end_time,
+            new_end_time: new_end,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
     /// Withdraw the currently vested (and not yet withdrawn) amount to `destination`.
     /// Authorized by the stream recipient.
     /// Returns the net amount transferred after any protocol fee.
@@ -697,6 +754,7 @@ impl StreamContract {
         }
 
         env.storage().persistent().remove(&key);
+        remove_recipient_stream(&env, &stream.recipient, stream_id);
         StreamClosed { id: stream_id }.publish(&env);
 
         Ok(())
@@ -771,6 +829,8 @@ impl StreamContract {
         let old_recipient = core::mem::replace(&mut stream.recipient, new_recipient);
         env.storage().persistent().set(&key, &stream);
         env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+        remove_recipient_stream(&env, &old_recipient, stream_id);
+        add_recipient_stream(&env, &stream.recipient, stream_id);
 
         StreamRecipientTransferred {
             id: stream_id,
@@ -1021,6 +1081,20 @@ impl StreamContract {
         Ok(WithdrawPreview { gross: claimable, fee: split.fee, net: split.net })
     }
 
+    /// The stream ids held by `recipient`, in creation order (issue #525).
+    ///
+    /// New streams are appended as they are created, a transferred stream moves
+    /// to the new recipient's list, and `close_stream` removes it. A recipient
+    /// with no streams gets an empty vector.
+    pub fn get_recipient_streams(env: Env, recipient: Address) -> Vec<u64> {
+        let key = DataKey::RecipientStreams(recipient);
+        let ids: Vec<u64> = env.storage().persistent().get(&key).unwrap_or_else(|| Vec::new(&env));
+        if !ids.is_empty() {
+            env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+        }
+        ids
+    }
+
     /// Fetch a stream by id.
     pub fn get_stream(env: Env, stream_id: u64) -> Option<Stream> {
         let key = DataKey::Stream(stream_id);
@@ -1138,6 +1212,56 @@ fn next_id(env: &Env) -> u64 {
     let id: u64 = env.storage().instance().get(&DataKey::NextId).unwrap_or(1);
     env.storage().instance().set(&DataKey::NextId, &(id + 1));
     id
+}
+
+/// Adds `stream_id` to a recipient's index while keeping ids in creation order.
+fn add_recipient_stream(env: &Env, recipient: &Address, stream_id: u64) {
+    let key = DataKey::RecipientStreams(recipient.clone());
+    let ids: Vec<u64> = env.storage().persistent().get(&key).unwrap_or_else(|| Vec::new(env));
+    if ids.iter().any(|existing| existing == stream_id) {
+        return;
+    }
+
+    let mut ordered = Vec::new(env);
+    let mut inserted = false;
+    for existing in ids.iter() {
+        if !inserted && stream_id < existing {
+            ordered.push_back(stream_id);
+            inserted = true;
+        }
+        ordered.push_back(existing);
+    }
+    if !inserted {
+        ordered.push_back(stream_id);
+    }
+
+    env.storage().persistent().set(&key, &ordered);
+    env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+}
+
+/// Removes `stream_id` from a recipient's index and drops an empty entry.
+fn remove_recipient_stream(env: &Env, recipient: &Address, stream_id: u64) {
+    let key = DataKey::RecipientStreams(recipient.clone());
+    let Some(ids) = env.storage().persistent().get::<_, Vec<u64>>(&key) else {
+        return;
+    };
+    if !ids.iter().any(|existing| existing == stream_id) {
+        return;
+    }
+
+    let mut remaining = Vec::new(env);
+    for existing in ids.iter() {
+        if existing != stream_id {
+            remaining.push_back(existing);
+        }
+    }
+
+    if remaining.is_empty() {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &remaining);
+        env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+    }
 }
 
 /// Whether `stream` is inside a pause window that has not lapsed yet.

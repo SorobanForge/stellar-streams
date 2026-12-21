@@ -2117,6 +2117,170 @@ fn test_transfer_recipient_unknown_stream() {
 }
 
 // ---------------------------------------------------------------------------
+// Issue #525: recipient stream index
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_recipient_streams_index_tracks_create_transfer_and_close() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    let other = account(&env);
+    let bystander = account(&env);
+    token.mint(&sender, 3000);
+
+    let first = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let second = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let third = create(&env, &client, &sender, &other, &token.id, 1000, 0, 1000, 0);
+
+    // Creation order is kept for each recipient, and unknown recipients are empty.
+    assert_eq!(client.get_recipient_streams(&recipient), vec![&env, first, second]);
+    assert_eq!(client.get_recipient_streams(&other), vec![&env, third]);
+    assert_eq!(client.get_recipient_streams(&bystander), Vec::<u64>::new(&env));
+
+    // Moving an older stream to `other` keeps the combined list in creation order.
+    client.transfer_recipient(&first, &recipient, &other);
+    assert_eq!(client.get_recipient_streams(&recipient), vec![&env, second]);
+    assert_eq!(client.get_recipient_streams(&other), vec![&env, first, third]);
+
+    // Closing removes the stream from its recipient's index.
+    advance_time(&env, 1000);
+    assert_eq!(client.withdraw(&first), 1000);
+    assert_eq!(client.withdraw(&second), 1000);
+    assert_eq!(client.withdraw(&third), 1000);
+    client.close_stream(&third);
+    assert_eq!(client.get_recipient_streams(&other), vec![&env, first]);
+    client.close_stream(&first);
+    assert_eq!(client.get_recipient_streams(&other), Vec::<u64>::new(&env));
+    assert_eq!(client.get_recipient_streams(&recipient), vec![&env, second]);
+}
+
+#[test]
+fn test_create_streams_indexes_each_recipient() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, first_recipient, client) = setup(&env);
+    let second_recipient = account(&env);
+    token.mint(&sender, 300);
+
+    let entries = Vec::from_array(
+        &env,
+        [
+            entry(&first_recipient, 100, 0, 0, 1000),
+            entry(&second_recipient, 100, 1, 1, 1001),
+            entry(&first_recipient, 100, 2, 2, 1002),
+        ],
+    );
+    let ids = client.create_streams(&sender, &token.id, &entries);
+
+    assert_eq!(
+        client.get_recipient_streams(&first_recipient),
+        vec![&env, ids.get(0).unwrap(), ids.get(2).unwrap()]
+    );
+    assert_eq!(client.get_recipient_streams(&second_recipient), vec![&env, ids.get(1).unwrap()]);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #527: shorten_stream
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_shorten_stream_brings_end_forward_and_keeps_vested_claimable() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 300);
+    assert_eq!(client.claimable(&id), 300);
+
+    client.shorten_stream(&id, &500);
+    assert_eq!(
+        env.events().all().filter_by_contract(&client.address),
+        [StreamShortened { id, sender: sender.clone(), old_end_time: 1000, new_end_time: 500 }
+            .to_xdr(&env, &client.address)],
+    );
+
+    let stream = client.get_stream(&id).unwrap();
+    assert_eq!(stream.end_time, 500);
+    assert_eq!(stream.start_time, 0);
+    assert_eq!(stream.total_amount, 1000);
+    // The already vested 300 stays claimable, and the shorter schedule means
+    // 600 has vested at t=300.
+    assert_eq!(client.claimable(&id), 600);
+    assert_eq!(client.withdraw(&id), 600);
+    assert_eq!(token.balance(&recipient), 600);
+    assert_eq!(token.balance(&client.address), 400);
+}
+
+#[test]
+fn test_shorten_stream_rejects_end_before_cliff() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 400);
+    let before = client.get_stream(&id).unwrap();
+    let events_before = env.events().all();
+
+    assert_eq!(client.try_shorten_stream(&id, &399), Err(Ok(StreamError::InvalidCliff)));
+    // The end must also be strictly after the start time.
+    assert_eq!(client.try_shorten_stream(&id, &0), Err(Ok(StreamError::InvalidTimeRange)));
+
+    assert_eq!(client.get_stream(&id).unwrap(), before);
+    assert_eq!(env.events().all(), events_before);
+}
+
+#[test]
+fn test_shorten_stream_rejects_end_at_or_after_current_end() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let before = client.get_stream(&id).unwrap();
+    let events_before = env.events().all();
+
+    assert_eq!(client.try_shorten_stream(&id, &1000), Err(Ok(StreamError::InvalidTimeRange)));
+    assert_eq!(client.try_shorten_stream(&id, &1001), Err(Ok(StreamError::InvalidTimeRange)));
+
+    assert_eq!(client.get_stream(&id).unwrap(), before);
+    assert_eq!(env.events().all(), events_before);
+}
+
+#[test]
+fn test_shorten_stream_requires_sender_auth_and_rejects_cancelled() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+
+    // Only the recipient authorizes: the sender's `require_auth` must fail.
+    let args: Vec<Val> = Vec::from_array(&env, [id.into_val(&env), 500u64.into_val(&env)]);
+    env.mock_auths(&[MockAuth {
+        address: &recipient,
+        invoke: &MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "shorten_stream",
+            args,
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client.try_shorten_stream(&id, &500).is_err());
+    assert_eq!(client.get_stream(&id).unwrap().end_time, 1000);
+
+    env.mock_all_auths();
+    client.cancel(&id);
+    assert_eq!(client.try_shorten_stream(&id, &500), Err(Ok(StreamError::AlreadyCancelled)));
+    assert_eq!(client.try_shorten_stream(&99, &500), Err(Ok(StreamError::StreamNotFound)));
+}
+
+// ---------------------------------------------------------------------------
 // Issue #296: the `unvested` view
 // ---------------------------------------------------------------------------
 
