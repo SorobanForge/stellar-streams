@@ -9,13 +9,13 @@ import {
 } from '@stellar-starter-kit/sdk';
 import { resolveContractId, resolveNetwork, resolveSecretKey } from './config.js';
 import { assertSchedule, jsonReplacer, parseAmount, parseTimestamp } from './format.js';
-
 const USAGE = `Usage: streams <command> [options]
 
 Commands:
   create --recipient <G...> --amount <base units> --end <time> [options]
   show <stream-id> [options]
   withdraw <stream-id> [options]
+  cancel <stream-id> [options]
 
 Options:
   --network <local|testnet|mainnet>  Network to use (default: testnet)
@@ -39,6 +39,7 @@ Examples:
     --recipient G... --amount 10000000 --end 2026-12-31T00:00:00Z
   streams show 1 --network testnet
   streams withdraw 1 --dry-run
+  streams cancel 1 --dry-run
 `;
 
 const OPTIONS = {
@@ -83,6 +84,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     if (command === 'create') return await create(values);
     if (command === 'show') return await show(values, requireStreamId(args));
     if (command === 'withdraw') return await withdraw(values, requireStreamId(args));
+    if (command === 'cancel') return await cancel(values, requireStreamId(args));
     throw new Error(`Unknown command "${command}". Run "streams --help" for usage.`);
   } catch (error) {
     console.error(`streams: ${error instanceof Error ? error.message : String(error)}`);
@@ -106,7 +108,7 @@ async function create(values: CliValues): Promise<number> {
     {
       sender: keypair.publicKey(),
       recipient,
-      token: values.token ?? assetContractId('native', networkPassphrase),
+      token: resolveContractId(values.token ?? assetContractId('native', networkPassphrase)),
       amount: parseAmount(requireOption(values.amount, '--amount')),
       startTime,
       endTime,
@@ -134,6 +136,18 @@ async function withdraw(values: CliValues, streamId: string): Promise<number> {
   const { client, dryRun } = connect(values);
   const result = await client.withdraw(streamId, dryRun ? { simulateOnly: true } : {});
   printWriteResult('withdraw', result, dryRun);
+  return 0;
+}
+
+/**
+ * Cancels a stream: the unvested balance goes back to the sender, and the
+ * recipient keeps what has already vested. Only the sender can authorize it.
+ * With `--dry-run` the SDK simulates the call and returns before it signs.
+ */
+async function cancel(values: CliValues, streamId: string): Promise<number> {
+  const { client, dryRun } = connect(values);
+  const result = await client.cancel(streamId, dryRun ? { simulateOnly: true } : {});
+  printWriteResult('cancel', result, dryRun);
   return 0;
 }
 

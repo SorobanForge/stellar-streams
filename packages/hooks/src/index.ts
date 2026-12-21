@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StreamsClient } from '@stellar-starter-kit/sdk';
 import type { CreateStreamParams, Stream } from '@stellar-starter-kit/types';
 import { dedupeRequest } from './request-cache.js';
@@ -20,6 +20,8 @@ export * from './token-metadata.js';
 // `useEscrow.ts` repeats the `EscrowId` type, so its names are re-exported
 // explicitly to keep the barrel free of ambiguous star exports.
 export { isEscrowFinal, useEscrow } from './useEscrow.js';
+export { useStreamConfig } from './useStreamConfig.js';
+export type { UseStreamConfigOptions, UseStreamConfigResult } from './useStreamConfig.js';
 export type { UseEscrowOptions, UseEscrowResult } from './useEscrow.js';
 export type { MutationOptions, MutationResult, MutationStatus } from './mutation.js';
 
@@ -95,6 +97,16 @@ export interface UseStreamResult {
  * `claimable` call) instead of each firing their own simulation. `refresh()`
  * bypasses that cache and always performs a fresh read.
  */
+/**
+ * Whether a stream can no longer change on its own: it was cancelled, or its
+ * schedule has ended so everything has vested. Withdrawals still change
+ * `withdrawn`, but those come from this app and refresh the stream themselves.
+ */
+function isFinalStream(stream: Stream | null): boolean {
+  if (!stream) return false;
+  return stream.cancelled || Date.now() / 1000 >= stream.endTime;
+}
+
 export function useStream(
   client: StreamsClient | null,
   id: StreamId | null,
@@ -123,6 +135,10 @@ export function useStream(
   const [isStale, setIsStale] = useState(false);
   const [isPolling, setIsPolling] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
+  // Whether the last chain read showed a final stream (cancelled or past its
+  // end). Taken from the read, not the optimistic overlay, so a cancel that is
+  // rolled back resumes polling.
+  const [settled, setSettled] = useState(false);
   const mounted = useRef(true);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   // Last value read from the chain; pending mutations are overlaid on it.
@@ -145,6 +161,7 @@ export function useStream(
     async (bypassCache: boolean) => {
       if (!client || id === null) {
         baseRef.current = null;
+        setSettled(false);
         setStream(null);
         setClaimable(0n);
         setError(null);
@@ -170,6 +187,7 @@ export function useStream(
             ]);
             if (!mounted.current) return;
             baseRef.current = nextStream;
+            setSettled(isFinalStream(nextStream));
             // A fresh read supersedes the optimistic values of settled writes.
             if (key !== null) clearSettledOptimistic(client, key);
             setStream(key === null ? nextStream : applyOptimistic(client, key, nextStream));
@@ -222,8 +240,17 @@ export function useStream(
 
   // Handle polling with visibility awareness
   useEffect(() => {
-    // Skip during SSR or when polling is disabled
-    if (typeof window === 'undefined' || !pollMs || pollMs <= 0 || !client || id === null) {
+    // Skip during SSR, when polling is disabled, and once the stream is final:
+    // a cancelled or completed stream cannot vest further, so another read
+    // would only return the same values. `refresh()` still reads on demand.
+    if (
+      typeof window === 'undefined' ||
+      !pollMs ||
+      pollMs <= 0 ||
+      !client ||
+      id === null ||
+      settled
+    ) {
       setIsPolling(false);
       return;
     }
@@ -278,7 +305,7 @@ export function useStream(
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [pollMs, refresh, client, id]);
+  }, [pollMs, refresh, client, id, settled]);
 
   return { stream, claimable, loading, error, isStale, isPolling, lastUpdatedAt, refresh };
 }
@@ -286,16 +313,45 @@ export function useStream(
 export type StreamMutationOptions = MutationOptions;
 export type StreamMutationResult<TArgs extends unknown[]> = MutationResult<TArgs>;
 
-/** Creates a stream, exposing the pending/success/error state to the caller. */
+/** Arguments of {@link useCreateStream}'s `create` (and `mutate`). */
+export type CreateStreamArgs = [params: CreateStreamParams, controlOptions?: StreamControlOptions];
+
+/** What {@link useCreateStream} returns: the shared mutation state, plus `create` and `result`. */
+export interface UseCreateStreamResult extends StreamMutationResult<CreateStreamArgs> {
+  /**
+   * Opens the stream. The same function as `mutate`: resolves to the confirmed
+   * `{ hash }`, or to `null` when the call was skipped or failed. Pass
+   * `{ signal }` to abort the wallet prompt, submission and confirmation poll.
+   */
+  create: StreamMutationResult<CreateStreamArgs>['mutate'];
+  /** The confirmed result of the last successful create; `null` otherwise. */
+  result: { hash: string } | null;
+}
+
+/**
+ * Creates a stream, exposing the pending/success/error state to the caller.
+ *
+ * It follows the shape of the other stream mutations: one call in flight at a
+ * time, a typed contract failure's code in `errorCode` (e.g.
+ * `'INVALID_SCHEDULE'`), and an optional `{ signal }` that aborts the call. A
+ * create that settles after the component unmounts updates nothing.
+ */
 export function useCreateStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[CreateStreamParams]> {
+): UseCreateStreamResult {
   const run = useCallback(
-    (streams: StreamsClient, params: CreateStreamParams) => streams.createStream(params),
+    (streams: StreamsClient, params: CreateStreamParams, controlOptions?: StreamControlOptions) =>
+      controlOptions ? streams.createStream(params, controlOptions) : streams.createStream(params),
     [],
   );
-  return useContractMutation<StreamsClient, [CreateStreamParams]>(client, run, options);
+  const mutation = useContractMutation<StreamsClient, CreateStreamArgs>(client, run, options);
+  const { hash, status } = mutation;
+  const result = useMemo(
+    () => (status === 'success' && hash !== null ? { hash } : null),
+    [hash, status],
+  );
+  return { ...mutation, create: mutation.mutate, result };
 }
 
 /** Amount being withdrawn, in the token's smallest unit. */
@@ -367,21 +423,31 @@ export function useWithdrawStream(
 export function useCancelStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[StreamId]> {
-  const run = useCallback(async (streams: StreamsClient, id: StreamId) => {
-    const key = String(id);
-    const opId = pushOptimistic(streams, key, () => ({ cancelled: true }));
-    try {
-      const result = await streams.cancel(id);
-      settleOptimistic(streams, key, opId);
-      void notifyOptimisticRefresh(streams, key);
-      return result;
-    } catch (err) {
-      rollbackOptimistic(streams, key, opId);
-      throw err;
-    }
-  }, []);
-  return useContractMutation<StreamsClient, [StreamId]>(client, run, options);
+): StreamMutationResult<[StreamId, controlOptions?: StreamControlOptions]> {
+  const run = useCallback(
+    async (streams: StreamsClient, id: StreamId, controlOptions?: StreamControlOptions) => {
+      const key = String(id);
+      const opId = pushOptimistic(streams, key, () => ({ cancelled: true }));
+      try {
+        // `controlOptions.signal` aborts the wallet prompt, submission and poll.
+        const result = controlOptions
+          ? await streams.cancel(id, controlOptions)
+          : await streams.cancel(id);
+        settleOptimistic(streams, key, opId);
+        void notifyOptimisticRefresh(streams, key);
+        return result;
+      } catch (err) {
+        rollbackOptimistic(streams, key, opId);
+        throw err;
+      }
+    },
+    [],
+  );
+  return useContractMutation<StreamsClient, [StreamId, controlOptions?: StreamControlOptions]>(
+    client,
+    run,
+    options,
+  );
 }
 
 /** A stream total accepted by `reduce_stream`, in the token's smallest unit. */

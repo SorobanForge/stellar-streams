@@ -1,5 +1,9 @@
 #![no_std]
 #![allow(clippy::too_many_arguments)]
+
+#[cfg(test)]
+extern crate std;
+
 use contract_version::CONTRACT_VERSION;
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env, Vec,
@@ -26,6 +30,7 @@ pub enum EscrowError {
     MilestoneIndexOutOfRange = 11,
     MilestoneAlreadyReleased = 12,
     MilestoneScheduleInvalid = 13,
+    InvalidArbiter = 14,
 }
 
 #[contracttype]
@@ -50,6 +55,9 @@ pub struct Escrow {
     pub amount: i128,
     pub deadline: u64,
     pub status: EscrowStatus,
+    /// The caller that finalized the escrow through release, refund or cancel.
+    /// `None` while the escrow is still `Created` or `Funded`.
+    pub finalized_by: Option<Address>,
 }
 
 #[contracttype]
@@ -104,6 +112,16 @@ pub struct EscrowRefunded {
     pub amount: i128,
 }
 
+/// Emitted when the payer replaces the arbiter of an unfunded escrow.
+#[contractevent(topics = ["escrow", "arbiter_changed"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArbiterChanged {
+    #[topic]
+    pub id: u64,
+    pub old_arbiter: Address,
+    pub new_arbiter: Address,
+}
+
 /// Emitted when an escrow is cancelled.
 #[contractevent(topics = ["escrow", "cancelled"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -111,6 +129,16 @@ pub struct EscrowCancelled {
     #[topic]
     pub id: u64,
     pub payer: Address,
+}
+
+/// Emitted when the payer and payee agree to move an escrow deadline later.
+#[contractevent(topics = ["escrow", "deadline_extended"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EscrowDeadlineExtended {
+    #[topic]
+    pub id: u64,
+    pub old_deadline: u64,
+    pub new_deadline: u64,
 }
 
 /// Emitted when a milestone schedule is attached to an escrow.
@@ -177,6 +205,7 @@ impl EscrowContract {
             amount,
             deadline,
             status: EscrowStatus::Created,
+            finalized_by: None,
         };
 
         let key = DataKey::Escrow(id);
@@ -295,6 +324,7 @@ impl EscrowContract {
         // Finalize before paying out, so the escrow is already closed to
         // `refund_escrow` and `cancel_escrow` while the token holds control.
         escrow.status = EscrowStatus::Released;
+        escrow.finalized_by = Some(caller.clone());
         env.storage().persistent().set(&key, &escrow);
         env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
 
@@ -365,6 +395,7 @@ impl EscrowContract {
         let all_released = released.iter().all(|flag| flag != 0);
         if all_released {
             escrow.status = EscrowStatus::Released;
+            escrow.finalized_by = Some(caller.clone());
             env.storage().persistent().set(&key, &escrow);
             env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
         }
@@ -410,6 +441,7 @@ impl EscrowContract {
 
         // Finalize before refunding (see `release_escrow`).
         escrow.status = EscrowStatus::Refunded;
+        escrow.finalized_by = Some(caller.clone());
         env.storage().persistent().set(&key, &escrow);
         env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
 
@@ -451,6 +483,7 @@ impl EscrowContract {
 
         // Finalize before refunding (see `release_escrow`).
         escrow.status = EscrowStatus::Cancelled;
+        escrow.finalized_by = Some(caller.clone());
         env.storage().persistent().set(&key, &escrow);
         env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
 
@@ -465,10 +498,108 @@ impl EscrowContract {
         Ok(())
     }
 
+    /// Replace the arbiter of an unfunded escrow. Only the payer may call this,
+    /// and only while the escrow is still `Created`.
+    ///
+    /// The new arbiter must differ from both the payer and the payee, so the
+    /// role cannot be silently merged into one of the other parties.
+    pub fn set_arbiter(
+        env: Env,
+        id: u64,
+        caller: Address,
+        new_arbiter: Address,
+    ) -> Result<(), EscrowError> {
+        let key = DataKey::Escrow(id);
+        let mut escrow: Escrow =
+            env.storage().persistent().get(&key).ok_or(EscrowError::EscrowNotFound)?;
+
+        if escrow.status != EscrowStatus::Created {
+            return Err(EscrowError::InvalidStateTransition);
+        }
+
+        caller.require_auth();
+        if caller != escrow.payer {
+            return Err(EscrowError::UnauthorizedOperation);
+        }
+
+        if new_arbiter == escrow.payer || new_arbiter == escrow.payee {
+            return Err(EscrowError::InvalidArbiter);
+        }
+
+        let old_arbiter = escrow.arbiter.clone();
+        escrow.arbiter = new_arbiter.clone();
+        env.storage().persistent().set(&key, &escrow);
+        env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
+
+        ArbiterChanged { id, old_arbiter, new_arbiter }.publish(&env);
+
+        Ok(())
+    }
+
+    /// Move the deadline of an escrow later with the consent of both parties.
+    ///
+    /// The caller must be the payer or the payee, and both the payer and the
+    /// payee must authorize the call even though only one of them submits it.
+    /// Only escrows that are still `Created` or `Funded` can be extended, and
+    /// `new_deadline` must be strictly later than the stored deadline.
+    pub fn extend_deadline(
+        env: Env,
+        id: u64,
+        caller: Address,
+        new_deadline: u64,
+    ) -> Result<(), EscrowError> {
+        let key = DataKey::Escrow(id);
+        let mut escrow: Escrow =
+            env.storage().persistent().get(&key).ok_or(EscrowError::EscrowNotFound)?;
+
+        match escrow.status {
+            EscrowStatus::Created | EscrowStatus::Funded => {}
+            _ => return Err(EscrowError::InvalidStateTransition),
+        }
+
+        caller.require_auth();
+        if caller != escrow.payer && caller != escrow.payee {
+            return Err(EscrowError::UnauthorizedOperation);
+        }
+
+        // One caller submits the transaction, but both parties must consent to
+        // the new deadline.
+        escrow.payer.require_auth();
+        escrow.payee.require_auth();
+
+        if new_deadline <= escrow.deadline {
+            return Err(EscrowError::InvalidDeadline);
+        }
+
+        let old_deadline = escrow.deadline;
+        escrow.deadline = new_deadline;
+        env.storage().persistent().set(&key, &escrow);
+        env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
+
+        EscrowDeadlineExtended { id, old_deadline, new_deadline }.publish(&env);
+
+        Ok(())
+    }
+
     /// Get escrow details by ID.
     pub fn get_escrow(env: Env, id: u64) -> Option<Escrow> {
         let key = DataKey::Escrow(id);
         env.storage().persistent().get(&key)
+    }
+
+    /// Read several escrow records in request order. Missing ids map to `None`.
+    /// Every found record gets the same TTL maintenance as `get_escrow`.
+    pub fn get_escrows(env: Env, ids: Vec<u64>) -> Vec<Option<Escrow>> {
+        let mut escrows = Vec::new(&env);
+        for id in ids.iter() {
+            let key = DataKey::Escrow(id);
+            let escrow = env.storage().persistent().get(&key);
+            if escrow.is_some() {
+                env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
+            }
+            escrows.push_back(escrow);
+        }
+        escrows
     }
 
     /// The id that will be assigned to the next escrow.

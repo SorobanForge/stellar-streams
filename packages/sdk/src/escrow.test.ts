@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Address, Keypair, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
-import type { EscrowStatus } from '@stellar-starter-kit/types';
+import type { ContractId, EscrowStatus } from '@stellar-starter-kit/types';
 import { EscrowError } from './index';
 import {
   CONTRACT_ID,
@@ -223,7 +223,7 @@ describe('EscrowClient writes', () => {
       payer: PUBLIC_KEY,
       payee: PAYEE,
       arbiter: ARBITER,
-      token: CONTRACT_ID,
+      token: CONTRACT_ID as ContractId,
       amount: '500000000',
       deadline: '2000',
     });
@@ -243,7 +243,7 @@ describe('EscrowClient writes', () => {
         payer: PUBLIC_KEY,
         payee: PAYEE,
         arbiter: ARBITER,
-        token: PUBLIC_KEY, // a G... account, not a token contract
+        token: PUBLIC_KEY as ContractId, // a G... account, not a token contract
         amount: '1',
         deadline: '2000',
       }),
@@ -282,7 +282,7 @@ describe('EscrowClient writes', () => {
         payer: PUBLIC_KEY,
         payee: PAYEE,
         arbiter: ARBITER,
-        token: CONTRACT_ID,
+        token: CONTRACT_ID as ContractId,
         amount: '1000',
         deadline: '2000',
         milestoneAmounts: [400n, 600n],
@@ -309,7 +309,7 @@ describe('EscrowClient writes', () => {
         payer: PUBLIC_KEY,
         payee: PAYEE,
         arbiter: ARBITER,
-        token: CONTRACT_ID,
+        token: CONTRACT_ID as ContractId,
         amount: '1000',
         deadline: '2000',
         milestoneAmounts,
@@ -436,5 +436,58 @@ describe('EscrowClient.getMilestones', () => {
 
     await expect(makeEscrowClient({ transport: rpc }).getMilestones(7)).resolves.toBeNull();
     expect(rpc.simulateTransaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('EscrowClient.listRecentEscrowIds', () => {
+  function createdEvent(id: bigint, eventId: string): SorobanRpc.Api.EventResponse {
+    return {
+      id: eventId,
+      ledger: 1,
+      topic: [
+        nativeToScVal('escrow', { type: 'symbol' }),
+        nativeToScVal('created', { type: 'symbol' }),
+        nativeToScVal(id, { type: 'u64' }),
+      ],
+    } as unknown as SorobanRpc.Api.EventResponse;
+  }
+
+  it('returns the created ids newest first, deduplicated and capped by limit', async () => {
+    const rpc = fakeTransport();
+    rpc.getEvents.mockResolvedValueOnce({
+      events: [
+        createdEvent(1n, 'a'),
+        createdEvent(2n, 'b'),
+        createdEvent(2n, 'c'),
+        createdEvent(3n, 'd'),
+      ],
+      cursor: 'd',
+      latestLedger: 2000,
+    } as unknown as SorobanRpc.Api.GetEventsResponse);
+
+    const ids = await makeEscrowClient({ transport: rpc }).listRecentEscrowIds({ limit: 2 });
+
+    expect(ids).toEqual([3n, 2n]);
+    const request = rpc.getEvents.mock.calls[0]![0] as SorobanRpc.Api.GetEventsRequest;
+    expect(request.filters[0]!.contractIds).toEqual([CONTRACT_ID]);
+  });
+
+  it('returns an empty list when no escrow was created in the window', async () => {
+    const rpc = fakeTransport();
+    rpc.getEvents.mockResolvedValueOnce({
+      events: [],
+      cursor: '',
+      latestLedger: 2000,
+    } as unknown as SorobanRpc.Api.GetEventsResponse);
+
+    await expect(makeEscrowClient({ transport: rpc }).listRecentEscrowIds()).resolves.toEqual([]);
+  });
+
+  it('rejects a non-positive limit before any RPC call', async () => {
+    const rpc = fakeTransport();
+    await expect(
+      makeEscrowClient({ transport: rpc }).listRecentEscrowIds({ limit: 0 }),
+    ).rejects.toThrow('limit must be a positive integer');
+    expect(rpc.getEvents).not.toHaveBeenCalled();
   });
 });

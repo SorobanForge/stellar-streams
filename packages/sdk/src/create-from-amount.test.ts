@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Keypair, StrKey, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
+import type { ContractId } from '@stellar-starter-kit/types';
 import type { CreateStreamFromAmountParams } from './index';
 import {
   CONTRACT_ID,
@@ -26,7 +27,7 @@ function validParams(
   return {
     sender: PUBLIC_KEY,
     recipient: Keypair.random().publicKey(),
-    token: TOKEN,
+    token: TOKEN as ContractId,
     amount: '12.5',
     startTime: 1_000,
     endTime: 2_000,

@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import {
   ArrowLeft,
@@ -28,7 +29,9 @@ import {
   DataTable,
   Footer,
   Input,
+  Modal,
   ProgressBar,
+  Select,
   Skeleton,
   StatusBadge,
   type DataTableColumn,
@@ -45,7 +48,12 @@ import {
   useTopUpStream,
   useWithdrawStream,
 } from '@stellar-starter-kit/hooks';
-import { getStreamMetrics, type Stream } from '@stellar-starter-kit/types';
+import {
+  asContractId,
+  getStreamMetrics,
+  type ContractId,
+  type Stream,
+} from '@stellar-starter-kit/types';
 import {
   formatAddress,
   parseTokenAmount,
@@ -61,6 +69,7 @@ import { environmentConfig, environmentErrors } from '../../lib/environment';
 import ConfigurationError from '../../components/ConfigurationError';
 import { VestingChart } from '../../components/VestingChart';
 import CopyButton from '../../components/CopyButton';
+import { StreamNotFound } from '../../components/StreamNotFound';
 import { REPO_URL } from '../../lib/constants';
 import {
   describeStreamActionError,
@@ -81,6 +90,15 @@ import {
 } from '../../lib/stream-validation';
 import { downloadCsv, exportStreamsToCsv, getStreamsCsvFilename } from '../../lib/stream-csv';
 import { formatStreamAmount } from '../../lib/stream-amount';
+import { parseStreamLookupId } from '../../lib/stream-lookup';
+import {
+  filterStreamsByStatus,
+  getStreamStatusFilterLabel,
+  parseStreamStatusFilter,
+  STREAM_STATUS_FILTERS,
+  type StreamStatusFilter,
+} from '../../lib/stream-status-filter';
+import { buildStreamShareUrl } from '../../lib/stream-share';
 
 // framer-motion stays out of the initial route bundle; the banner only loads
 // when an error/success message is shown.
@@ -109,6 +127,8 @@ export interface StreamsDashboardProps {
   contractId?: string;
   initialStreams?: Stream[];
   config?: EnvironmentConfig;
+  /** Optional client override, used by tests to inject an in-memory fake. */
+  client?: StreamsClient;
 }
 
 /**
@@ -120,13 +140,23 @@ export default function StreamsDashboardPage({
   contractId,
   initialStreams,
   config: propConfig,
+  client,
 }: StreamsDashboardProps = {}) {
   const config = propConfig ?? environmentConfig;
   if (!config) {
     return <ConfigurationError errors={environmentErrors} />;
   }
+  // `useSearchParams` (the `?id=` shared-link lookup) needs a Suspense
+  // boundary so the rest of the route can still prerender.
   return (
-    <StreamsDashboard config={config} contractId={contractId} initialStreams={initialStreams} />
+    <Suspense fallback={null}>
+      <StreamsDashboard
+        config={config}
+        contractId={contractId}
+        initialStreams={initialStreams}
+        client={client}
+      />
+    </Suspense>
   );
 }
 
@@ -134,10 +164,12 @@ export function StreamsDashboard({
   config,
   contractId: overrideContractId,
   initialStreams,
+  client: injectedClient,
 }: {
   config: EnvironmentConfig;
   contractId?: string;
   initialStreams?: Stream[];
+  client?: StreamsClient;
 }) {
   const {
     sorobanRpcUrl,
@@ -170,8 +202,10 @@ export function StreamsDashboard({
 
   // Lookup.
   const [lookupId, setLookupId] = useState('');
+  const [lookupError, setLookupError] = useState<string | null>(null);
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [stream, setStream] = useState<Stream | null>(null);
+  const [missingStreamId, setMissingStreamId] = useState<string | null>(null);
   const [contractClaimable, setContractClaimable] = useState<bigint>(0n);
   const [streamToken, setStreamToken] = useState<TokenMetadata | null>(null);
   const [loadingStream, setLoadingStream] = useState(false);
@@ -189,6 +223,7 @@ export function StreamsDashboard({
 
   const client = useMemo(
     () =>
+      injectedClient ??
       new StreamsClient({
         contractId: activeContractId,
         rpcUrl: sorobanRpcUrl,
@@ -196,7 +231,14 @@ export function StreamsDashboard({
         publicKey: activeAddress ?? undefined,
         signTransaction: async (xdr: string) => signTransaction(xdr),
       }),
-    [activeAddress, signTransaction, activeContractId, sorobanRpcUrl, networkPassphrase],
+    [
+      injectedClient,
+      activeAddress,
+      signTransaction,
+      activeContractId,
+      sorobanRpcUrl,
+      networkPassphrase,
+    ],
   );
 
   const {
@@ -255,17 +297,24 @@ export function StreamsDashboard({
     async (id: string) => {
       if (!id) return;
       setLoadingStream(true);
+      setMissingStreamId(null);
       try {
         const found = await client.getStream(id);
+        if (!found) {
+          setStream(null);
+          setContractClaimable(0n);
+          setStreamToken(null);
+          setMissingStreamId(id);
+          return;
+        }
         setStream(found);
-        setContractClaimable(found ? await client.claimable(id).catch(() => 0n) : 0n);
+        setContractClaimable(await client.claimable(id).catch(() => 0n));
         // Amounts are in the token's smallest unit; read its decimals to display them.
-        setStreamToken(found ? await client.getTokenMetadata(found.token).catch(() => null) : null);
+        setStreamToken(await client.getTokenMetadata(asContractId(found.token)).catch(() => null));
         // Fetch protocol config for feeBps
         const config = await client.getConfig().catch(() => null);
         setFeeBps(config ? config.feeBps : 0);
-        if (found) setRecentIds(rememberRecentStream(network, found.id));
-        else notify('error', `No stream found with id ${id}.`);
+        setRecentIds(rememberRecentStream(network, found.id));
       } catch (err: unknown) {
         notify('error', err instanceof Error ? err.message : 'Failed to load stream.');
       } finally {
@@ -274,6 +323,72 @@ export function StreamsDashboard({
     },
     [client, notify, network],
   );
+
+  // Validates before querying: an invalid id is a message under the form,
+  // never a contract call. A valid lookup also writes `?id=` into the URL
+  // (without a navigation) so the address bar is a shareable link.
+  const handleLookup = useCallback(
+    (raw: string) => {
+      const parsed = parseStreamLookupId(raw);
+      if (!parsed.ok) {
+        setLookupError(parsed.error);
+        return;
+      }
+      setLookupError(null);
+      setMissingStreamId(null);
+      setLookupId(parsed.id);
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.set('id', parsed.id);
+        window.history.replaceState(null, '', url);
+      }
+      void loadStream(parsed.id);
+    },
+    [loadStream],
+  );
+
+  // A shared link (`/streams?id=123`) opens that stream on first render.
+  // Each distinct parameter value is handled once, so wallet/client changes
+  // re-rendering the page do not refetch, and the form's own URL sync above
+  // does not loop back into a second load.
+  const searchParams = useSearchParams();
+  const urlId = searchParams.get('id');
+
+  // The status filter lives in `?status=` so a filtered table survives a
+  // refresh and can be shared. The value is also held in state because the
+  // URL is updated with `history.replaceState` (no navigation).
+  const urlStatus = searchParams.get('status');
+  const [statusFilter, setStatusFilter] = useState<StreamStatusFilter>(() =>
+    parseStreamStatusFilter(urlStatus),
+  );
+  useEffect(() => {
+    setStatusFilter(parseStreamStatusFilter(urlStatus));
+  }, [urlStatus]);
+
+  const handleStatusFilterChange = useCallback((next: StreamStatusFilter) => {
+    setStatusFilter(next);
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (next === 'all') url.searchParams.delete('status');
+    else url.searchParams.set('status', next);
+    window.history.replaceState(null, '', url);
+  }, []);
+
+  const handledUrlId = useRef<string | null>(null);
+  useEffect(() => {
+    if (urlId === null || handledUrlId.current === urlId) return;
+    handledUrlId.current = urlId;
+    setLookupId(urlId);
+    const parsed = parseStreamLookupId(urlId);
+    if (!parsed.ok) {
+      setLookupError(parsed.error);
+      return;
+    }
+    setLookupError(null);
+    setMissingStreamId(null);
+    setLookupId(parsed.id);
+    if (isContractConfigured) void loadStream(parsed.id);
+  }, [urlId, isContractConfigured, loadStream]);
 
   // The mutation hooks own the pending/error/hash state that used to be
   // hand-rolled here, and refresh the inspected stream once a write confirms.
@@ -355,9 +470,25 @@ export function StreamsDashboard({
     void withdrawStream.mutate(stream.id);
   };
 
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const cancelRequestInFlight = useRef(false);
+
   const runCancel = () => {
     if (!stream) return;
-    void cancelStream.mutate(stream.id);
+    setCancelDialogOpen(true);
+  };
+
+  // The ref guard blocks a second submit before React re-renders the pending
+  // state, so a double click can never send two cancel transactions.
+  const confirmCancel = async () => {
+    if (!stream || cancelRequestInFlight.current) return;
+    cancelRequestInFlight.current = true;
+    try {
+      await cancelStream.mutate(stream.id);
+    } finally {
+      cancelRequestInFlight.current = false;
+      setCancelDialogOpen(false);
+    }
   };
 
   const runPause = () => {
@@ -403,11 +534,11 @@ export function StreamsDashboard({
         return;
       }
 
-      const { decimals } = await client.getTokenMetadata(token.trim());
+      const { decimals } = await client.getTokenMetadata(token.trim() as ContractId);
       await createStream.mutate({
         sender: activeAddress,
         recipient,
-        token: token.trim(),
+        token: token.trim() as ContractId,
         amount: parseTokenAmount(amount, decimals).toString(),
         startTime,
         endTime,
@@ -443,6 +574,16 @@ export function StreamsDashboard({
   const claimable = stream ? computeClaimable(stream, nowSeconds) : contractClaimable;
   const feeAmount = computeProtocolFee(claimable, feeBps ?? 0);
   const netAmount = claimable - feeAmount;
+
+  const streamShareUrl = stream
+    ? buildStreamShareUrl(
+        stream.id,
+        typeof window !== 'undefined' ? window.location.origin : undefined,
+      )
+    : '';
+  const filteredStreams = filterStreamsByStatus(loadedStreams, statusFilter, nowSeconds);
+  const isStatusFilterActive = statusFilter !== 'all';
+  const statusFilterLabel = getStreamStatusFilterLabel(statusFilter);
 
   const streamStatus = (item: Stream) =>
     item.cancelled ? 'cancelled' : getStreamMetrics(item, nowSeconds).status;
@@ -494,6 +635,10 @@ export function StreamsDashboard({
   // Column order and formatting preserve the bespoke table this replaced.
   // Amounts stay in XLM (7 decimals) as before; the base-unit listing lives in
   // the recipient inbox.
+  if (missingStreamId !== null) {
+    return <StreamNotFound id={missingStreamId} />;
+  }
+
   const streamColumns: DataTableColumn<Stream>[] = [
     {
       id: 'id',
@@ -539,10 +684,7 @@ export function StreamsDashboard({
       cell: (item) => (
         <button
           type="button"
-          onClick={() => {
-            setLookupId(item.id);
-            void loadStream(item.id);
-          }}
+          onClick={() => handleLookup(item.id)}
           className="text-purple-400 underline hover:text-purple-300"
         >
           Inspect
@@ -782,9 +924,17 @@ export function StreamsDashboard({
               <div className="flex gap-3">
                 <input
                   value={lookupId}
-                  onChange={(e) => setLookupId(e.target.value)}
+                  onChange={(e) => {
+                    setLookupId(e.target.value);
+                    if (lookupError) setLookupError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleLookup(lookupId);
+                  }}
                   placeholder="Stream id"
                   list="recent-stream-ids"
+                  aria-invalid={Boolean(lookupError)}
+                  aria-describedby={lookupError ? 'stream-lookup-error' : undefined}
                   className="border-input bg-background text-foreground placeholder:text-muted-foreground w-full rounded-xl border px-4 py-2.5 font-mono text-sm focus:border-purple-500 focus:outline-none"
                 />
                 <datalist id="recent-stream-ids">
@@ -793,7 +943,7 @@ export function StreamsDashboard({
                   ))}
                 </datalist>
                 <button
-                  onClick={() => loadStream(lookupId)}
+                  onClick={() => handleLookup(lookupId)}
                   disabled={loadingStream || !lookupId}
                   className="inline-flex items-center gap-2 rounded-xl bg-purple-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-purple-500 disabled:pointer-events-none disabled:opacity-40"
                 >
@@ -805,6 +955,12 @@ export function StreamsDashboard({
                   Load
                 </button>
               </div>
+
+              {lookupError && (
+                <p id="stream-lookup-error" role="alert" className="mt-2 text-xs text-rose-300">
+                  {lookupError}
+                </p>
+              )}
 
               <div className="mt-2 flex h-5 items-center justify-between text-[10px] text-slate-500">
                 <span>
@@ -842,9 +998,22 @@ export function StreamsDashboard({
 
               {!loadingStream && stream && (
                 <div className="border-border bg-secondary/60 mt-6 space-y-4 rounded-xl border p-5 font-mono text-xs">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-foreground text-sm font-bold">Stream #{stream.id}</span>
-                    <StatusBadge status={status ?? 'unknown'} />
+                    <div className="flex items-center gap-2">
+                      <CopyButton
+                        value={streamShareUrl}
+                        label="stream link"
+                        onCopy={() => notify('success', 'Stream link copied to clipboard.')}
+                        onCopyError={() =>
+                          notify(
+                            'error',
+                            'Could not copy the stream link. Check your clipboard permissions and try again.',
+                          )
+                        }
+                      />
+                      <StatusBadge status={status ?? 'unknown'} />
+                    </div>
                   </div>
 
                   <ProgressBar value={progress / 100} label="Vested" />
@@ -1108,11 +1277,23 @@ export function StreamsDashboard({
               <h2 className="text-foreground text-xl font-bold">Streams</h2>
               <p className="text-muted-foreground mt-1 text-sm">
                 {isConnected
-                  ? `${loadedStreams.length} stream${loadedStreams.length === 1 ? '' : 's'} loaded`
+                  ? isStatusFilterActive
+                    ? `${filteredStreams.length} of ${loadedStreams.length} stream${loadedStreams.length === 1 ? '' : 's'} shown`
+                    : `${loadedStreams.length} stream${loadedStreams.length === 1 ? '' : 's'} loaded`
                   : 'Connect a wallet to view and export streams'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              <Select
+                options={STREAM_STATUS_FILTERS.map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                }))}
+                value={statusFilter}
+                onChange={(value) => handleStatusFilterChange(parseStreamStatusFilter(value))}
+                aria-label="Filter streams by status"
+                className="w-36"
+              />
               <Link
                 href="/streams/my"
                 className="border-border bg-card text-foreground hover:bg-secondary inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold transition"
@@ -1145,7 +1326,7 @@ export function StreamsDashboard({
                 : 'Streams for the connected wallet'
             }
             columns={streamColumns}
-            rows={loadedStreams}
+            rows={filteredStreams}
             getRowKey={(item) => item.id}
             loading={listingLoading}
             loadingState={
@@ -1156,8 +1337,23 @@ export function StreamsDashboard({
             }
             emptyState={
               isConnected ? (
-                <div className="rounded-2xl border border-slate-900 bg-slate-950/40 p-8 text-center">
-                  <p className="text-sm text-slate-400">No streams found for this address.</p>
+                <div className="space-y-3 rounded-2xl border border-slate-900 bg-slate-950/40 p-8 text-center">
+                  {loadedStreams.length > 0 && isStatusFilterActive ? (
+                    <>
+                      <p className="text-sm text-slate-400">
+                        No {statusFilterLabel.toLowerCase()} streams match this filter.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleStatusFilterChange('all')}
+                        className="text-xs font-semibold text-purple-400 underline transition hover:text-purple-300"
+                      >
+                        Show all streams
+                      </button>
+                    </>
+                  ) : (
+                    <p className="text-sm text-slate-400">No streams found for this address.</p>
+                  )}
                 </div>
               ) : null
             }
@@ -1185,6 +1381,37 @@ export function StreamsDashboard({
         </div>
       </main>
       <Footer />
+
+      <Modal
+        open={cancelDialogOpen}
+        onOpenChange={(open) => {
+          if (!open && cancelStream.status === 'pending') return;
+          setCancelDialogOpen(open);
+        }}
+        title="Cancel stream?"
+      >
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          Cancel stream <span className="text-foreground font-mono">#{stream?.id}</span>? The
+          unvested balance goes back to the sender immediately. This cannot be undone.
+        </p>
+        <div className="mt-6 flex flex-wrap justify-end gap-3">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => setCancelDialogOpen(false)}
+            disabled={cancelStream.status === 'pending'}
+          >
+            Keep stream
+          </Button>
+          <Button
+            type="button"
+            onClick={() => void confirmCancel()}
+            loading={cancelStream.status === 'pending'}
+          >
+            Confirm cancel
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }

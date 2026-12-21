@@ -19,9 +19,11 @@ import { decodeStreamEvent } from './events.js';
 // Type-only: the SDK never imports another workspace package at runtime, so
 // its tests run in CI's `test` job straight off a checkout with no build step.
 import type {
+  ContractId,
   CreateEscrowParams,
   CreateStreamParams,
   Escrow,
+  Split,
   Stream,
   StreamConfig,
 } from '@stellar-starter-kit/types';
@@ -29,6 +31,7 @@ import {
   ContractResponseError,
   normalizeConfig,
   normalizeEscrow,
+  normalizeSplit,
   normalizeStream,
 } from '@stellar-starter-kit/types';
 import { parseTokenAmount } from '@stellar-starter-kit/utils';
@@ -82,6 +85,19 @@ export interface VestingSummary {
   claimable: bigint;
 }
 
+/**
+ * What a `withdraw` call would pay right now, mirroring the contract's
+ * `WithdrawPreview` struct. All three amounts are in the token's smallest unit.
+ */
+export interface WithdrawPreview {
+  /** Claimable amount before the protocol fee. */
+  gross: bigint;
+  /** Protocol fee that would be sent to the treasury. */
+  fee: bigint;
+  /** Amount the recipient would actually receive. */
+  net: bigint;
+}
+
 /** The result of a submitted write. */
 export interface WriteResult {
   /** Hash of the confirmed transaction. */
@@ -109,6 +125,69 @@ export interface SimulationResult {
 export type WriteResultFor<O extends WriteOptions> = O extends { simulateOnly: true }
   ? SimulationResult
   : WriteResult;
+
+/** A pre-fetched source account accepted by {@link StreamsClientOptions.sourceAccount}. */
+export type InjectedSourceAccount =
+  | Account
+  | {
+      /** Stellar account id (`G...`) of the source account. */
+      accountId: string;
+      /** Current sequence number, as a decimal string, number or bigint. */
+      sequence: string | number | bigint;
+    };
+
+/** Arguments for {@link waitForTransaction}. */
+export interface WaitForTransactionOptions {
+  /** Hash of the submitted transaction to wait for. */
+  hash: string;
+  /** Soroban RPC endpoint to poll for the transaction. */
+  rpcUrl: string;
+  /** Network passphrase the transaction was signed for. */
+  networkPassphrase: string;
+  /** Delay between confirmation polls in milliseconds. Defaults to 1s. */
+  pollIntervalMs?: number;
+  /** How long to wait for confirmation before timing out. Defaults to 30s. */
+  pollTimeoutMs?: number;
+  /** Cancels the wait; a pre-aborted signal polls nothing. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Wait for a transaction submitted elsewhere (another SDK, the CLI, or a
+ * wallet) to confirm, polling `getTransaction` with the same status handling
+ * and failure text as every client write.
+ *
+ * Resolves as soon as the transaction reports `SUCCESS`, rejects with the
+ * contract diagnostics when it reports `FAILED`, and rejects after
+ * `pollTimeoutMs` while it is still `NOT_FOUND`. A successful invoke also
+ * resolves with the contract's return value when the node reports one.
+ *
+ * @param options - Transaction hash, RPC endpoint, network passphrase and poll
+ *   timings or abort signal.
+ * @returns `{ hash }` once confirmed, plus `returnValue` when the node reports one.
+ * @throws Error when the transaction failed or polling timed out.
+ * @example
+ * ```typescript
+ * import { waitForTransaction } from '@stellar-starter-kit/sdk';
+ *
+ * const confirmed = await waitForTransaction({
+ *   hash,
+ *   rpcUrl: 'https://soroban-testnet.stellar.org',
+ *   networkPassphrase: 'Test SDF Network ; September 2015',
+ * });
+ * console.log(`confirmed ${confirmed.hash}`);
+ * ```
+ */
+export async function waitForTransaction(
+  options: WaitForTransactionOptions,
+): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
+  const transport = new SorobanRpc.Server(options.rpcUrl) as StreamsTransport;
+  return pollTransaction(transport, options.hash, {
+    pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
+    pollTimeoutMs: options.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS,
+    signal: options.signal,
+  });
+}
 
 /**
  * Options for constructing a {@link StreamsClient}: where the `stream`
@@ -171,6 +250,26 @@ export interface StreamsClientOptions {
   networkPassphrase: string;
   /** Connected account used as the source/simulation account. */
   publicKey?: string;
+  /**
+   * Pre-fetched source account, skipping the client's initial `getAccount`
+   * round trip. Accepts a `@stellar/stellar-sdk` `Account` or an account id
+   * plus its current sequence number. The value seeds the client's account
+   * cache; `invalidateAccount()` drops it and the next call fetches the account
+   * from RPC again.
+   *
+   * @example
+   * ```typescript
+   * const client = new StreamsClient({
+   *   contractId,
+   *   rpcUrl,
+   *   networkPassphrase,
+   *   publicKey: accountId,
+   *   signTransaction,
+   *   sourceAccount: new Account(accountId, '42'),
+   * });
+   * ```
+   */
+  sourceAccount?: InjectedSourceAccount;
   /** Signer provided by the wallet layer. Required for state-changing calls. */
   signTransaction?: (
     xdr: string,
@@ -320,22 +419,26 @@ export class FailoverTransport implements StreamsTransport {
   }
 
   private async run<T>(call: (transport: StreamsTransport) => Promise<T>): Promise<T> {
-    let lastError: unknown;
+    const failures: RpcEndpointFailure[] = [];
     for (let attempt = 0; attempt < this.endpoints.length; attempt++) {
       const endpoint = this.endpoints[this.index]!;
       try {
         return await call(endpoint.transport);
       } catch (error) {
-        lastError = error;
-        if (!isTransportFailure(error) || this.endpoints.length === 1) throw error;
+        if (!isTransportFailure(error)) throw error;
+        failures.push({ url: endpoint.url, error });
+        if (this.endpoints.length === 1) break;
         const from = endpoint.url;
         this.index = (this.index + 1) % this.endpoints.length;
+        // Every host has now failed once: report them all together below
+        // instead of announcing a rotation back to the host that failed first.
+        if (failures.length === this.endpoints.length) break;
         const to = this.activeUrl;
         console.warn(`[stellar-streams] RPC ${from} failed; failing over to ${to}.`, error);
         this.onRotate?.({ from, to, error });
       }
     }
-    throw lastError;
+    throw transportError(failures);
   }
 
   getAccount(address: string): Promise<Account> {
@@ -367,6 +470,70 @@ export class FailoverTransport implements StreamsTransport {
   getEvents(request: SorobanRpc.Api.GetEventsRequest): Promise<SorobanRpc.Api.GetEventsResponse> {
     return this.run((transport) => transport.getEvents(request));
   }
+}
+
+/** One host's transport failure, as recorded by {@link FailoverTransport}. */
+export interface RpcEndpointFailure {
+  /** The RPC host the request was sent to. */
+  url: string;
+  /** The transport error that host produced. */
+  error: unknown;
+}
+
+/**
+ * Thrown when a Soroban RPC request fails at the transport level (a network
+ * error, a timeout, or a 5xx response) on every host it was sent to.
+ *
+ * The message names each host in the order it was tried, with the error it
+ * produced, so a log line says which endpoint failed:
+ * `connect ECONNREFUSED (https://a.example); then request timed out (https://b.example)`.
+ * The last host's error is kept as `cause`, and its HTTP status (if any) as
+ * `status`, so retry logic classifies it like the original error.
+ *
+ * A single host's {@link RpcTimeoutError} already names that host and is
+ * thrown unchanged rather than wrapped.
+ */
+export class RpcTransportError extends Error {
+  override readonly name = 'RpcTransportError';
+  /** HTTP status of the last host's failure, when it had one. */
+  readonly status?: number;
+
+  constructor(
+    /** Every host tried, in order, with the error each produced. Never empty. */
+    readonly failures: readonly RpcEndpointFailure[],
+  ) {
+    super(failures.map(describeEndpointFailure).join('; then '));
+    const last = failures.at(-1);
+    this.cause = last?.error;
+    const status = httpStatus(last?.error);
+    if (status !== undefined) this.status = status;
+  }
+
+  /** The host that produced the final failure. */
+  get url(): string {
+    return this.failures.at(-1)!.url;
+  }
+
+  /** Every host tried, in order. */
+  get urls(): string[] {
+    return this.failures.map((failure) => failure.url);
+  }
+}
+
+/** `<message> (<url>)`, without repeating a URL the message already names. */
+function describeEndpointFailure({ url, error }: RpcEndpointFailure): string {
+  const message = (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
+  return message.includes(url) ? message : `${message} (${url})`;
+}
+
+/** The error a {@link FailoverTransport} throws once every host has failed. */
+function transportError(failures: RpcEndpointFailure[]): unknown {
+  const [only] = failures;
+  // A lone timeout already says which host it was and how long it waited.
+  if (failures.length === 1 && only!.error instanceof RpcTimeoutError && only!.error.url) {
+    return only!.error;
+  }
+  return new RpcTransportError(failures);
 }
 
 /**
@@ -504,7 +671,7 @@ export class TimeoutTransport implements StreamsTransport {
  */
 function isTransportFailure(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  if (error instanceof RpcTimeoutError) return true;
+  if (error instanceof RpcTimeoutError || error instanceof RpcTransportError) return true;
   if (error.name === 'AbortError' || error.name === 'StreamsError') return false;
   const status = httpStatus(error);
   if (status !== undefined) return status >= 500 || status === 408 || status === 429;
@@ -562,6 +729,42 @@ function httpStatus(error: unknown): number | undefined {
  * console.log(`${human} ${meta.symbol}`);
  * ```
  */
+export interface LatestLedger {
+  sequence: number;
+  closeTime: number | null;
+}
+
+export class TokenMetadataError extends Error {
+  readonly tokenId: string;
+  readonly field: 'decimals' | 'symbol';
+
+  constructor(tokenId: string, field: 'decimals' | 'symbol', message: string) {
+    super(message);
+    this.name = 'TokenMetadataError';
+    this.tokenId = tokenId;
+    this.field = field;
+  }
+}
+
+function toTokenMetadata(tokenId: string, rawDecimals: unknown, rawSymbol: unknown): TokenMetadata {
+  if (
+    typeof rawDecimals !== 'number' ||
+    !Number.isInteger(rawDecimals) ||
+    rawDecimals < 0 ||
+    rawDecimals > 38
+  ) {
+    throw new TokenMetadataError(
+      tokenId,
+      'decimals',
+      `Token ${tokenId} returned no usable decimals.`,
+    );
+  }
+  if (typeof rawSymbol !== 'string' || rawSymbol.trim() === '') {
+    throw new TokenMetadataError(tokenId, 'symbol', `Token ${tokenId} returned no usable symbol.`);
+  }
+  return { contractId: tokenId, decimals: rawDecimals, symbol: rawSymbol };
+}
+
 export interface TokenMetadata {
   contractId: string;
   /** Decimal places of the smallest unit. Read from the token; never assume 7. */
@@ -788,7 +991,44 @@ export type SplitErrorCode =
   | 'DuplicateRecipient'
   | 'SplitNotFound'
   | 'Unauthorized'
-  | 'ShareOverflow';
+  | 'ShareOverflow'
+  | 'RecipientIndexOutOfBounds'
+  | 'InvalidStateTransition';
+
+/**
+ * The splits contract's numeric codes, kept in sync with `SplitError`. Every
+ * discriminant in `contracts/splits/src/lib.rs` has an entry.
+ */
+export const SPLIT_ERROR_CODES: Record<number, SplitErrorCode> = {
+  1: 'EmptyRecipients',
+  2: 'LengthMismatch',
+  3: 'InvalidShares',
+  4: 'InvalidAmount',
+  5: 'DuplicateRecipient',
+  6: 'SplitNotFound',
+  7: 'Unauthorized',
+  8: 'ShareOverflow',
+  9: 'RecipientIndexOutOfBounds',
+  10: 'InvalidStateTransition',
+};
+
+/**
+ * Raised when a splits-contract call fails with one of its own errors.
+ * `code` is the stable name and `contractCode` is the raw numeric value.
+ */
+export class SplitsError extends Error {
+  /** Stable identifier for the contract error, e.g. `SplitNotFound`. */
+  readonly code?: SplitErrorCode;
+  /** The raw numeric code from the contract's `SplitError` enum. */
+  readonly contractCode?: number;
+
+  constructor(message: string, contractCode?: number) {
+    super(message);
+    this.name = 'SplitsError';
+    this.contractCode = contractCode;
+    this.code = contractCode === undefined ? undefined : SPLIT_ERROR_CODES[contractCode];
+  }
+}
 /**
  * The one place the stream contract's numeric codes are named. Must stay in
  * sync with the `StreamError` enum in `contracts/stream/src/lib.rs`; codes
@@ -890,7 +1130,8 @@ export type EscrowErrorCode =
   | 'MILESTONE_SCHEDULE_NOT_FOUND'
   | 'MILESTONE_INDEX_OUT_OF_RANGE'
   | 'MILESTONE_ALREADY_RELEASED'
-  | 'MILESTONE_SCHEDULE_INVALID';
+  | 'MILESTONE_SCHEDULE_INVALID'
+  | 'INVALID_ARBITER';
 
 /** Events requested per `getEvents` call when {@link StreamsClient.listStreams} pages. */
 export const DEFAULT_EVENT_PAGE_SIZE = 100;
@@ -990,6 +1231,7 @@ const ESCROW_ERROR_CODES: Record<number, EscrowErrorCode> = {
   11: 'MILESTONE_INDEX_OUT_OF_RANGE',
   12: 'MILESTONE_ALREADY_RELEASED',
   13: 'MILESTONE_SCHEDULE_INVALID',
+  14: 'INVALID_ARBITER',
 };
 
 /** The escrow counterpart of `StreamsError`; raised for `EscrowClient` failures. */
@@ -1005,6 +1247,99 @@ export class EscrowError extends Error {
     this.contractCode = contractCode;
     this.code = contractCode === undefined ? undefined : ESCROW_ERROR_CODES[contractCode];
   }
+}
+
+/** Every contract error code the SDK can carry, across all three contracts. */
+export type ContractErrorCode = StreamErrorCode | SplitErrorCode | EscrowErrorCode;
+
+/**
+ * The one place user-facing text for every contract error code lives. The
+ * messages are short, fixed English sentences and never include raw contract
+ * codes, RPC details or diagnostics.
+ */
+const ERROR_DESCRIPTIONS: Record<ContractErrorCode, string> = {
+  // Stream contract
+  INVALID_AMOUNT: 'Enter an amount greater than zero.',
+  INVALID_TIME_RANGE: 'The end time must be after the start time.',
+  INVALID_CLIFF: 'The cliff time is outside the stream period.',
+  STREAM_NOT_FOUND: 'This stream was not found.',
+  NOTHING_TO_WITHDRAW: 'Nothing has vested to withdraw yet.',
+  UNAUTHORIZED: 'You are not allowed to do that.',
+  INVALID_FEE: 'The fee is not valid for this operation.',
+  ALREADY_CANCELLED: 'This stream is already cancelled.',
+  ALREADY_INITIALIZED: 'The contract is already set up.',
+  TREASURY_NOT_SET: 'The treasury address is not set.',
+  METADATA_TOO_LONG: 'The label or reference is too long.',
+  INVALID_START_TIME: 'The start time is not valid.',
+  EMPTY_BATCH: 'Select at least one stream.',
+  BATCH_TOO_LARGE: 'Too many streams in one request.',
+  BATCH_OVERFLOW: 'The batch total is too large.',
+  STREAM_PAUSED: 'This stream is paused.',
+  NOT_PAUSED: 'This stream is not paused.',
+  STREAM_COMPLETED: 'This stream is already complete.',
+  AMOUNT_OVERFLOW: 'The amount is too large.',
+  REDUCTION_BELOW_VESTED: 'You cannot reduce below the vested amount.',
+  INVALID_REDUCTION: 'The new amount is not valid.',
+  SAME_RECIPIENT: 'The new recipient is the same as the current one.',
+  PAUSE_WINDOW_EXCEEDED: 'The pause limit has been reached.',
+  INVALID_STATE_TRANSITION: 'This action is not allowed in the current state.',
+  // Splits contract
+  EmptyRecipients: 'Add at least one recipient.',
+  LengthMismatch: 'The recipient and share lists must be the same length.',
+  InvalidShares: 'The shares are not valid.',
+  InvalidAmount: 'Enter an amount greater than zero.',
+  DuplicateRecipient: 'Each recipient can appear only once.',
+  SplitNotFound: 'This split was not found.',
+  Unauthorized: 'You are not allowed to do that.',
+  ShareOverflow: 'The total shares are too large.',
+  RecipientIndexOutOfBounds: 'That recipient does not exist.',
+  InvalidStateTransition: 'This action is not allowed in the current state.',
+  // Escrow contract
+  ESCROW_NOT_FOUND: 'This escrow was not found.',
+  ESCROW_ALREADY_EXISTS: 'This escrow already exists.',
+  UNAUTHORIZED_OPERATION: 'You are not allowed to do that.',
+  DEADLINE_NOT_REACHED: 'The deadline has not passed yet.',
+  DEADLINE_EXPIRED: 'The deadline has passed.',
+  ALREADY_FINALIZED: 'This escrow is already closed.',
+  INVALID_DEADLINE: 'The deadline must be in the future.',
+  MILESTONE_SCHEDULE_NOT_FOUND: 'This escrow has no milestone schedule.',
+  MILESTONE_INDEX_OUT_OF_RANGE: 'That milestone does not exist.',
+  MILESTONE_ALREADY_RELEASED: 'That milestone was already released.',
+  MILESTONE_SCHEDULE_INVALID: 'The milestone schedule is not valid.',
+  INVALID_ARBITER: 'The arbiter must differ from the payer and payee.',
+};
+
+/**
+ * Return a short, safe English message for a stream, split or escrow contract
+ * error. Known codes (on {@link StreamsError}, {@link EscrowError}, or any
+ * error carrying a {@link SplitErrorCode}) map to a fixed sentence. Anything
+ * else falls back to the original message, untouched, so callers never see raw
+ * codes or stack details added by this helper.
+ *
+ * @example
+ * ```typescript
+ * import { describeError } from '@stellar-starter-kit/sdk';
+ *
+ * try {
+ *   await client.withdraw(streamId);
+ * } catch (error) {
+ *   showToast(describeError(error));
+ * }
+ * ```
+ */
+export function describeError(error: unknown): string {
+  if (typeof error === 'object' && error !== null) {
+    const code = (error as { code?: unknown }).code;
+    if (
+      typeof code === 'string' &&
+      Object.prototype.hasOwnProperty.call(ERROR_DESCRIPTIONS, code)
+    ) {
+      return ERROR_DESCRIPTIONS[code as ContractErrorCode];
+    }
+  }
+  if (error instanceof Error && error.message.length > 0) return error.message;
+  if (typeof error === 'string' && error.length > 0) return error;
+  return 'The transaction failed.';
 }
 
 /** Arguments for {@link EscrowClient.releaseMilestone}. */
@@ -1112,6 +1447,39 @@ abstract class SorobanClient {
       );
     }
     this.transport = this.rpc;
+    if (options.sourceAccount !== undefined) {
+      const injected = injectedAccount(options.sourceAccount);
+      this.account = Promise.resolve(injected);
+    }
+  }
+
+  /**
+   * The newest ledger the active RPC host has closed: its sequence and, when
+   * the host reports it, its close time. Compare a cached event cursor's
+   * ledger with `sequence` to see how far behind it is.
+   *
+   * The read goes through the same transport as every other call, so it uses
+   * the active host, fails over to the next on a transport failure, and is
+   * bounded by {@link StreamsClientOptions.requestTimeoutMs}.
+   *
+   * @returns `{ sequence, closeTime }`. `closeTime` is a Unix timestamp in
+   *   seconds, or `null` when the host's RPC version does not report one.
+   * @example
+   * ```typescript
+   * const { sequence } = await client.getLatestLedger();
+   * console.log(`cursor is ${sequence - cursorLedger} ledgers behind`);
+   * ```
+   */
+  async getLatestLedger(): Promise<LatestLedger> {
+    const response = await this.transport.getLatestLedger();
+    // `closeTime` is Unix seconds as a string. Older RPC versions leave it out
+    // even though the response type declares it, so check before converting.
+    const raw: unknown = response.closeTime;
+    const closeTime =
+      typeof raw === 'number' || (typeof raw === 'string' && /^\d+$/.test(raw))
+        ? Number(raw)
+        : null;
+    return { sequence: response.sequence, closeTime };
   }
 
   /** The RPC host currently serving requests, useful when diagnosing latency. */
@@ -1227,6 +1595,18 @@ abstract class SorobanClient {
   /** Simulates a read-only call on the client's contract and returns the decoded result. */
   protected simulate(method: string, ...args: xdr.ScVal[]): Promise<unknown> {
     return this.simulateOn(this.contract, method, ...args);
+  }
+
+  /** Simulates a read-only call and rejects with AbortError when `signal` aborts. */
+  protected async simulateRead(
+    method: string,
+    args: xdr.ScVal[],
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    throwIfAborted(signal);
+    const result = await this.simulate(method, ...args);
+    throwIfAborted(signal);
+    return result;
   }
 
   /** Simulates a read-only call on any contract and returns the decoded result. */
@@ -1466,32 +1846,15 @@ abstract class SorobanClient {
    * only truthful source for values the caller cannot predict, such as the ids
    * allocated by `create_streams`.
    */
-  private async poll(
+  private poll(
     hash: string,
     signal?: AbortSignal,
   ): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
-    const startedAt = Date.now();
-    for (;;) {
-      throwIfAborted(signal);
-      const result = await this.transport.getTransaction(hash);
-      if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
-        return { hash, returnValue: result.returnValue };
-      }
-      if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
-        throw new Error(
-          `Transaction ${hash} failed: ${describeTransactionResult(result.resultXdr)}` +
-            describeDiagnostics(result.diagnosticEventsXdr),
-        );
-      }
-      // NOT_FOUND: not yet included in a ledger.
-      const elapsed = Date.now() - startedAt;
-      if (elapsed + this.pollIntervalMs > this.pollTimeoutMs) {
-        throw new Error(
-          `Timed out waiting for transaction ${hash} after ${formatElapsed(elapsed)}; it may still land, check the hash on an explorer.`,
-        );
-      }
-      await sleep(this.pollIntervalMs, signal);
-    }
+    return pollTransaction(this.transport, hash, {
+      pollIntervalMs: this.pollIntervalMs,
+      pollTimeoutMs: this.pollTimeoutMs,
+      signal,
+    });
   }
 
   /**
@@ -1535,12 +1898,24 @@ export type CreateStreamFromAmountParams = Omit<CreateStreamParams, 'amount'> & 
   amount: string;
 };
 
+/** Arguments for {@link StreamsClient.setMetadata}. */
+export interface SetMetadataParams {
+  /** Stream id as `bigint`, `number`, or decimal string. */
+  id: bigint | number | string;
+  /** Sender of the stream; its address is passed as the contract's explicit `sender` argument. */
+  sender: string;
+  /** New label, at most 64 UTF-8 bytes. */
+  label: string;
+  /** New reference, at most 128 UTF-8 bytes. */
+  reference: string;
+}
+
 /** Arguments for {@link StreamsClient.createStreams}. */
 export interface CreateStreamsParams {
   /** Account that funds every stream and signs the batch. */
   sender: string;
   /** Token contract id (`C...`) every stream locks. */
-  token: string;
+  token: ContractId;
   /** Streams to create, 1 to {@link MAX_BATCH_STREAMS} entries. */
   entries: CreateStreamsEntry[];
 }
@@ -1617,6 +1992,49 @@ export class StreamsClient extends SorobanClient {
   }
 
   /**
+   * Fetch multiple streams by id in a single simulation.
+   *
+   * The returned array is aligned with `ids`: each position holds the stream
+   * for that id, or `null` when no stream exists. Duplicate ids are encoded
+   * once and their result is repeated in the output. An empty input resolves
+   * to `[]` without an RPC call.
+   *
+   * @param ids - Stream ids as `bigint`, `number`, or decimal strings.
+   * @returns Streams aligned with `ids`, with `null` for missing ids.
+   * @throws StreamsError when the simulation fails with a contract error.
+   * @example
+   * ```typescript
+   * const streams = await client.getStreams([1n, 2n, 3n]);
+   * const found = streams.filter((stream): stream is Stream => stream !== null);
+   * ```
+   */
+  async getStreams(ids: readonly (bigint | number | string)[]): Promise<(Stream | null)[]> {
+    if (ids.length === 0) return [];
+    const normalized = ids.map((id) => BigInt(id));
+    const unique: bigint[] = [];
+    const positions: number[] = [];
+    const indexById = new Map<string, number>();
+    for (const id of normalized) {
+      const key = id.toString();
+      let index = indexById.get(key);
+      if (index === undefined) {
+        index = unique.length;
+        indexById.set(key, index);
+        unique.push(id);
+      }
+      positions.push(index);
+    }
+    const raw = await this.simulate('get_streams', nativeToScVal(unique, { type: 'u64' }));
+    if (!Array.isArray(raw)) {
+      throw new ContractResponseError('get_streams', '<response>', 'an array');
+    }
+    const decoded = raw.map((entry) =>
+      entry === null || entry === undefined ? null : normalizeStream(entry),
+    );
+    return positions.map((index) => decoded[index] ?? null);
+  }
+
+  /**
    * Fetch protocol configuration: who can set the treasury and the protocol fee.
    *
    * @returns The admin, treasury and `feeBps`, or `null` when the contract has
@@ -1657,6 +2075,34 @@ export class StreamsClient extends SorobanClient {
   }
 
   /**
+   * Currently withdrawable amounts for several streams in one simulation,
+   * aligned with `ids`: each position holds the claimable amount for that id,
+   * or `null` when no stream exists with that id.
+   *
+   * An empty input throws before any RPC call.
+   *
+   * @param ids - Stream ids as `bigint`, `number`, or decimal strings.
+   * @returns Claimable amounts aligned with `ids`, with `null` for unknown ids.
+   * @throws Error when `ids` is empty.
+   * @throws StreamsError when the simulation fails with a contract error.
+   * @example
+   * ```typescript
+   * const amounts = await client.claimableBatch([1n, 2n, 3n]);
+   * ```
+   */
+  async claimableBatch(ids: readonly (bigint | number | string)[]): Promise<(bigint | null)[]> {
+    if (ids.length === 0) {
+      throw new Error('claimableBatch requires at least one stream id.');
+    }
+    const normalized = ids.map((id) => BigInt(id));
+    const raw = await this.simulate('claimable_batch', nativeToScVal(normalized, { type: 'u64' }));
+    if (!Array.isArray(raw)) {
+      throw new ContractResponseError('claimable_batch', '<response>', 'an array');
+    }
+    return raw.map((entry) => (entry === null || entry === undefined ? null : (entry as bigint)));
+  }
+
+  /**
    * Total amount vested so far, in the token's smallest unit — including what
    * has already been withdrawn.
    *
@@ -1672,6 +2118,45 @@ export class StreamsClient extends SorobanClient {
    */
   async vested(id: bigint | number | string): Promise<bigint> {
     return (await this.simulate('vested', nativeToScVal(BigInt(id), { type: 'u64' }))) as bigint;
+  }
+
+  /**
+   * The part of a stream's total that has not vested yet, in the token's
+   * smallest unit — `totalAmount - vested`, clamped at zero.
+   *
+   * @param id - Stream id as `bigint`, `number`, or decimal string.
+   * @param signal - Cancels the read; a pre-aborted signal makes no RPC call.
+   * @returns Unvested amount as a `bigint`.
+   * @throws StreamsError when the simulation fails with a contract error, e.g.
+   *   `STREAM_NOT_FOUND` (contract error `#4`) for an unknown id.
+   */
+  async getUnvested(id: bigint | number | string, signal?: AbortSignal): Promise<bigint> {
+    const idArg = nativeToScVal(BigInt(id), { type: 'u64' });
+    const raw = await this.simulateRead('unvested', [idArg], signal);
+    if (typeof raw !== 'bigint') {
+      throw new ContractResponseError('unvested', '<response>', 'a bigint');
+    }
+    return raw;
+  }
+
+  /**
+   * Preview what {@link withdraw} would pay right now: the gross claimable
+   * amount, the protocol fee and the net recipient payout, all from the
+   * contract's own calculation.
+   *
+   * @param id - Stream id as `bigint`, `number`, or decimal string.
+   * @param signal - Cancels the read; a pre-aborted signal makes no RPC call.
+   * @returns `{ gross, fee, net }` as `bigint` amounts in the token's smallest unit.
+   * @throws StreamsError when the simulation fails with a contract error, e.g.
+   *   `STREAM_NOT_FOUND` or `STREAM_PAUSED`.
+   */
+  async previewWithdraw(
+    id: bigint | number | string,
+    signal?: AbortSignal,
+  ): Promise<WithdrawPreview> {
+    const idArg = nativeToScVal(BigInt(id), { type: 'u64' });
+    const raw = await this.simulateRead('preview_withdraw', [idArg], signal);
+    return normalizeWithdrawPreview(raw);
   }
 
   /**
@@ -1776,6 +2261,23 @@ export class StreamsClient extends SorobanClient {
     const seen = new Set<string>();
     let nextCursor = cursor ?? '';
     let page: SorobanRpc.Api.GetEventsResponse;
+    // Event ids already scanned, and the last one: a node that answers a cursor
+    // with a page it already sent would otherwise loop until the window ends.
+    const scanned = new Set<string>();
+    let lastScanned: string | undefined;
+    /** Drops events already scanned; `null` when the page has nothing new. */
+    const unscanned = (
+      events: SorobanRpc.Api.EventResponse[],
+    ): SorobanRpc.Api.EventResponse[] | null => {
+      const fresh = events.filter((event) => !event.id || !scanned.has(event.id));
+      if (events.length > 0 && fresh.length === 0) return null;
+      for (const event of fresh) {
+        if (!event.id) continue;
+        scanned.add(event.id);
+        lastScanned = event.id;
+      }
+      return fresh;
+    };
 
     if (cursor !== undefined) {
       // Soroban RPC rejects a getEvents request that mixes a cursor with a
@@ -1807,7 +2309,13 @@ export class StreamsClient extends SorobanClient {
         // A cursor scan takes each page whole: returning a mid-page cursor
         // would re-fetch the same events forever. The window may overshoot by
         // at most one page, and the returned cursor always makes progress.
-        for (const event of page.events) {
+        const fresh = unscanned(page.events);
+        if (fresh === null) {
+          // A repeated page: stop, and resume after the last event scanned.
+          if (lastScanned) nextCursor = lastScanned;
+          break;
+        }
+        for (const event of fresh) {
           if (event.id) nextCursor = event.id;
           collectStreamId(event, address, undefined, ids, seen);
         }
@@ -1824,7 +2332,13 @@ export class StreamsClient extends SorobanClient {
       }
 
       let reachedEnd = false;
-      for (const event of page.events) {
+      const fresh = unscanned(page.events);
+      if (fresh === null) {
+        // A repeated page: stop, and resume after the last event scanned.
+        if (lastScanned) nextCursor = lastScanned;
+        break;
+      }
+      for (const event of fresh) {
         if (endLedger !== undefined && event.ledger > endLedger) {
           reachedEnd = true;
           break;
@@ -1855,6 +2369,68 @@ export class StreamsClient extends SorobanClient {
   }
 
   /**
+   * Yield every stream matching `options` page by page. Each iteration calls
+   * {@link listStreams} with the cursor returned by the previous page, until a
+   * page has no streams, the cursor stops advancing, or `signal` aborts. The
+   * first page honors the ledger window (`startLedger`/`endLedger`/`maxLedgers`)
+   * and every page keeps `pageSize` and `maxLedgers`.
+   *
+   * @param options - Same filters as {@link listStreams}, including `signal`.
+   * @returns An async generator of matching streams in ledger order.
+   * @throws Error when any page's arguments are invalid.
+   * @throws InvalidCursorError when a cursor is not an RPC paging token.
+   * @throws StreamsError when a matched stream cannot be read.
+   * @example
+   * ```typescript
+   * const controller = new AbortController();
+   * for await (const stream of client.iterateStreams({
+   *   address,
+   *   maxLedgers: 500,
+   *   pageSize: 50,
+   *   signal: controller.signal,
+   * })) {
+   *   console.log(stream.id, stream.recipient);
+   * }
+   * ```
+   */
+  async *iterateStreams(options: ListStreamsOptions): AsyncGenerator<Stream, void, void> {
+    const signal = options.signal;
+    let cursor = options.cursor;
+    const seenCursors = new Set<string>();
+    const seenStreams = new Set<string>();
+    if (cursor !== undefined) seenCursors.add(cursor);
+    for (;;) {
+      throwIfAborted(signal);
+      const page = await this.listStreams(
+        cursor === undefined
+          ? options
+          : {
+              address: options.address,
+              cursor,
+              pageSize: options.pageSize,
+              maxLedgers: options.maxLedgers,
+              signal,
+            },
+      );
+      throwIfAborted(signal);
+      if (page.streams.length === 0) return;
+      for (const stream of page.streams) {
+        throwIfAborted(signal);
+        if (seenStreams.has(stream.id)) continue;
+        seenStreams.add(stream.id);
+        yield stream;
+      }
+      if (!page.cursor) return;
+      const repeated = seenCursors.has(page.cursor);
+      seenCursors.add(page.cursor);
+      cursor = page.cursor;
+      // An explicit endLedger is covered completely by the first listStreams
+      // scan, so later pages would move beyond the requested window.
+      if (options.endLedger !== undefined || repeated) return;
+    }
+  }
+
+  /**
    * Reads `decimals` and `symbol` from a token contract. Works for any SEP-41
    * token: the native XLM SAC, an issued asset's SAC (see {@link assetContractId}),
    * or a custom Soroban token. Results are cached per contract id.
@@ -1865,6 +2441,8 @@ export class StreamsClient extends SorobanClient {
    *   before any network call.
    * @throws StreamsError when the token does not implement SEP-41 `decimals`
    *   or `symbol`.
+   * @throws TokenMetadataError when the token answers without usable
+   *   `decimals` or `symbol`.
    * @example
    * ```typescript
    * import { parseTokenAmount } from '@stellar-starter-kit/utils';
@@ -1874,7 +2452,25 @@ export class StreamsClient extends SorobanClient {
    * const amount = parseTokenAmount('100', decimals).toString();       // '1000000000'
    * ```
    */
-  async getTokenMetadata(tokenId: string): Promise<TokenMetadata> {
+  /**
+   * Forgets cached token metadata, so the next {@link getTokenMetadata} call
+   * reads the token contract again. Metadata of a deployed token does not
+   * change, so this is only needed after a redeploy on a local network or in
+   * tests.
+   *
+   * @param tokenId - Token contract id to forget. Omit it to forget every token.
+   * @example
+   * ```typescript
+   * client.clearTokenMetadataCache(token); // one token
+   * client.clearTokenMetadataCache(); // all of them
+   * ```
+   */
+  clearTokenMetadataCache(tokenId?: string): void {
+    if (tokenId === undefined) this.tokens.clear();
+    else this.tokens.delete(tokenId);
+  }
+
+  async getTokenMetadata(tokenId: ContractId): Promise<TokenMetadata> {
     assertTokenId(tokenId);
     let pending = this.tokens.get(tokenId);
     if (!pending) {
@@ -1882,11 +2478,7 @@ export class StreamsClient extends SorobanClient {
       pending = Promise.all([
         this.simulateOn(token, 'decimals'),
         this.simulateOn(token, 'symbol'),
-      ]).then(([decimals, symbol]) => ({
-        contractId: tokenId,
-        decimals: Number(decimals),
-        symbol: String(symbol),
-      }));
+      ]).then(([decimals, symbol]) => toTokenMetadata(tokenId, decimals, symbol));
       this.tokens.set(tokenId, pending);
       pending.catch(() => this.tokens.delete(tokenId));
     }
@@ -2314,6 +2906,45 @@ export class StreamsClient extends SorobanClient {
   }
 
   /**
+   * Replace a stream's `label` and `reference` metadata. Only the stream's
+   * sender may call it, and only while the stream is not cancelled.
+   *
+   * The id, sender and metadata limits are validated before any simulation or
+   * wallet prompt. Over-long label or reference values throw here; the
+   * contract's own rejections surface as `StreamsError` codes
+   * `METADATA_TOO_LONG` or `ALREADY_CANCELLED`.
+   *
+   * @param params - stream id, sender, label and reference.
+   * @param opts - per-call write options; `opts.signal` aborts the prompt, submission and poll.
+   * @returns The hash of the confirmed transaction.
+   * @throws Error when `sender` is not a valid address or the metadata is too
+   *   long, or no `publicKey` / `signTransaction` was configured.
+   * @throws StreamsError when the contract rejects the call — `METADATA_TOO_LONG`,
+   *   `ALREADY_CANCELLED`, `STREAM_NOT_FOUND` or `UNAUTHORIZED`.
+   * @example
+   * ```typescript
+   * await client.setMetadata({ id: stream.id, sender: address, label: 'Payroll', reference: 'INV-1' });
+   * ```
+   */
+  async setMetadata<O extends WriteOptions = WriteOptions>(
+    params: SetMetadataParams,
+    opts: O = {} as O,
+  ): Promise<WriteResultFor<O>> {
+    assertAddress(params.sender, 'sender');
+    assertMetadata(params.label, params.reference);
+    return this.invoke(
+      'set_metadata',
+      [
+        nativeToScVal(BigInt(params.id), { type: 'u64' }),
+        addressToScVal(params.sender),
+        nativeToScVal(params.label, { type: 'string' }),
+        nativeToScVal(params.reference, { type: 'string' }),
+      ],
+      opts,
+    );
+  }
+
+  /**
    * Reduce a stream's total deposit, refunding the difference to the sender.
    * Only the sender may reduce a stream. `newTotal` is the new total amount in
    * the token's smallest unit, as a positive decimal integer string (or a
@@ -2364,6 +2995,18 @@ export interface EscrowMilestones {
  * simulate against Soroban RPC, writes run through the same pre-flight, sign,
  * submit, and poll pipeline (and accept an `AbortSignal`).
  */
+/** Arguments for {@link EscrowClient.listRecentEscrowIds}. */
+export interface ListRecentEscrowIdsOptions {
+  /** Most ids to return, newest first. Defaults to 20. */
+  limit?: number;
+  /** Ledgers scanned back from the tip. Defaults to {@link DEFAULT_EVENT_LOOKBACK_LEDGERS}. */
+  maxLedgers?: number;
+  /** Events per RPC page. Defaults to {@link DEFAULT_EVENT_PAGE_SIZE}. */
+  pageSize?: number;
+  /** Aborts the scan between RPC pages. */
+  signal?: AbortSignal;
+}
+
 export class EscrowClient extends SorobanClient {
   protected readonly errorCodes = ESCROW_ERROR_CODES;
 
@@ -2390,6 +3033,65 @@ export class EscrowClient extends SorobanClient {
    * const created = await client.getEscrow(nextId);
    * ```
    */
+  /**
+   * Ids of recently created escrows, newest first, read from the contract's
+   * `("escrow", "created", id)` events.
+   *
+   * Like {@link StreamsClient.listStreams} this only sees the node's retained
+   * event window, so an empty result means "nothing created in the scanned
+   * range". Load each id with {@link EscrowClient.getEscrow} for its status.
+   */
+  async listRecentEscrowIds(options: ListRecentEscrowIdsOptions = {}): Promise<bigint[]> {
+    const limit = options.limit ?? 20;
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new Error(`limit must be a positive integer, got: ${limit}.`);
+    }
+    const maxLedgers = options.maxLedgers ?? DEFAULT_EVENT_LOOKBACK_LEDGERS;
+    if (!Number.isInteger(maxLedgers) || maxLedgers < 1) {
+      throw new Error(`maxLedgers must be a positive integer, got: ${maxLedgers}.`);
+    }
+    const pageSize = options.pageSize ?? DEFAULT_EVENT_PAGE_SIZE;
+    const { signal } = options;
+
+    const { sequence } = await this.transport.getLatestLedger();
+    throwIfAborted(signal);
+    const filters = [
+      {
+        type: 'contract' as const,
+        contractIds: [this.contract.contractId()],
+        topics: [[topicSymbol('escrow'), topicSymbol('created'), ANY_TOPIC]],
+      },
+    ];
+
+    const ids: bigint[] = [];
+    const seen = new Set<string>();
+    const scanned = new Set<string>();
+    let page = await this.transport.getEvents({
+      filters,
+      startLedger: Math.max(1, sequence - maxLedgers),
+      endLedger: sequence,
+      limit: pageSize,
+    });
+    for (;;) {
+      throwIfAborted(signal);
+      const fresh = page.events.filter((event) => !event.id || !scanned.has(event.id));
+      if (page.events.length > 0 && fresh.length === 0) break;
+      for (const event of fresh) {
+        if (event.id) scanned.add(event.id);
+        const topic = event.topic[2];
+        if (!topic) continue;
+        const id = BigInt(scValToNative(topic) as bigint | number);
+        const key = id.toString();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        ids.push(id);
+      }
+      if (page.events.length < pageSize || !page.cursor) break;
+      page = await this.transport.getEvents({ filters, cursor: page.cursor, limit: pageSize });
+    }
+    return ids.reverse().slice(0, limit);
+  }
+
   async nextEscrowId(): Promise<bigint> {
     return (await this.simulate('next_escrow_id')) as bigint;
   }
@@ -2618,6 +3320,96 @@ export class EscrowClient extends SorobanClient {
   }
 }
 
+/** Validate a decoded `WithdrawPreview` struct and keep its amounts as `bigint`. */
+function normalizeWithdrawPreview(raw: unknown): WithdrawPreview {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new ContractResponseError('withdraw preview', '<response>', 'an object');
+  }
+  const { gross, fee, net } = raw as Record<string, unknown>;
+  for (const [field, value] of [
+    ['gross', gross],
+    ['fee', fee],
+    ['net', net],
+  ] as const) {
+    if (typeof value !== 'bigint') {
+      throw new ContractResponseError('withdraw preview', field, 'a bigint');
+    }
+  }
+  return { gross: gross as bigint, fee: fee as bigint, net: net as bigint };
+}
+
+/** Inputs for {@link SplitsClient.distribute}. `amount` is in the token's smallest unit. */
+export interface DistributeSplitParams {
+  /** Split id as `bigint`, `number`, or decimal string. */
+  splitId: bigint | number | string;
+  /** Address funding the distribution; its authorization is required. */
+  from: string;
+  /** Token contract id (`C...`) being distributed. */
+  token: string;
+  /** Amount to distribute, in the token's smallest unit. */
+  amount: bigint | number | string;
+}
+
+/**
+ * A typed client for the splits contract, mirroring `StreamsClient` and
+ * `EscrowClient`: reads simulate against Soroban RPC and writes run through the
+ * same pre-flight, sign, submit, and poll pipeline.
+ */
+export class SplitsClient extends SorobanClient {
+  protected readonly errorCodes = SPLIT_ERROR_CODES;
+
+  protected newContractError(message: string, contractCode: number | undefined): Error {
+    return new SplitsError(message, contractCode);
+  }
+
+  /**
+   * Fetch a split by id and normalize the contract struct into the camelCase
+   * `Split` shape (`id` and u64 fields become decimal strings).
+   *
+   * @param id - Split id as `bigint`, `number`, or decimal string.
+   * @param signal - Cancels the read; a pre-aborted signal makes no RPC call.
+   * @returns The normalized split, or `null` when no split with that id exists.
+   * @throws ContractResponseError when the contract returns a malformed struct.
+   * @throws SplitsError when the simulation fails with a contract error.
+   */
+  async getSplit(id: bigint | number | string, signal?: AbortSignal): Promise<Split | null> {
+    const idArg = nativeToScVal(BigInt(id), { type: 'u64' });
+    const raw = await this.simulateRead('get_split', [idArg], signal);
+    return raw === null ? null : normalizeSplit(raw);
+  }
+
+  /**
+   * Distribute `amount` of `token` from `from` across a split's recipients in
+   * proportion to their shares. Prepares, signs, submits and polls the
+   * transaction, and accepts the same {@link WriteOptions} as every other write.
+   *
+   * @param params - Split id, funding address, token and amount in smallest units.
+   * @param opts - Per-call write options, including `simulateOnly` and `maxFee`.
+   * @returns The confirmed transaction hash, or a {@link SimulationResult} with
+   *   `simulateOnly: true`.
+   * @throws Error when `from`, `token` or `amount` is invalid, or no wallet is connected.
+   * @throws SplitsError when the contract rejects the call.
+   */
+  async distribute<O extends WriteOptions = WriteOptions>(
+    params: DistributeSplitParams,
+    opts: O = {} as O,
+  ): Promise<WriteResultFor<O>> {
+    assertAddress(params.from, 'from');
+    assertTokenId(params.token);
+    const amount = parseAmount(params.amount.toString());
+    return this.invoke(
+      'distribute',
+      [
+        nativeToScVal(BigInt(params.splitId), { type: 'u64' }),
+        addressToScVal(params.from),
+        addressToScVal(params.token),
+        nativeToScVal(amount, { type: 'i128' }),
+      ],
+      opts,
+    );
+  }
+}
+
 /** Validate a decoded `VestingSummary` struct and keep both amounts as `bigint`. */
 function normalizeVestingSummary(raw: unknown): VestingSummary {
   if (typeof raw !== 'object' || raw === null) {
@@ -2727,7 +3519,10 @@ function assertTokenId(tokenId: string): void {
   }
 }
 
-function assertAddress(address: string, field: 'sender' | 'recipient' | 'newRecipient'): void {
+function assertAddress(
+  address: string,
+  field: 'sender' | 'recipient' | 'newRecipient' | 'from',
+): void {
   if (!StrKey.isValidEd25519PublicKey(address) && !StrKey.isValidContract(address)) {
     throw new Error(
       `Invalid ${field}: ${address}. Expected a G... account address or C... contract address.`,
@@ -2871,6 +3666,54 @@ function addressToScVal(address: string): xdr.ScVal {
   return new Address(address).toScVal();
 }
 
+/** Builds a fresh account from a pre-fetched {@link InjectedSourceAccount}. */
+function injectedAccount(source: InjectedSourceAccount): Account {
+  if (source instanceof Account) {
+    return new Account(source.accountId(), source.sequenceNumber());
+  }
+  return new Account(source.accountId, String(source.sequence));
+}
+
+/** Options for the shared transaction confirmation poll. */
+interface PollTransactionOptions {
+  pollIntervalMs: number;
+  pollTimeoutMs: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Polls `getTransaction` until the transaction succeeds, fails, or times out.
+ * Shared by every write pipeline and the standalone {@link waitForTransaction}.
+ */
+async function pollTransaction(
+  transport: Pick<StreamsTransport, 'getTransaction'>,
+  hash: string,
+  { pollIntervalMs, pollTimeoutMs, signal }: PollTransactionOptions,
+): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
+  const startedAt = Date.now();
+  for (;;) {
+    throwIfAborted(signal);
+    const result = await transport.getTransaction(hash);
+    if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
+      return { hash, returnValue: result.returnValue };
+    }
+    if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
+      throw new Error(
+        `Transaction ${hash} failed: ${describeTransactionResult(result.resultXdr)}` +
+          describeDiagnostics(result.diagnosticEventsXdr),
+      );
+    }
+    // NOT_FOUND: not yet included in a ledger.
+    const elapsed = Date.now() - startedAt;
+    if (elapsed + pollIntervalMs > pollTimeoutMs) {
+      throw new Error(
+        `Timed out waiting for transaction ${hash} after ${formatElapsed(elapsed)}; it may still land, check the hash on an explorer.`,
+      );
+    }
+    await sleep(pollIntervalMs, signal);
+  }
+}
+
 function formatElapsed(ms: number): string {
   return `${(ms / 1_000).toFixed(1)}s`;
 }
@@ -2905,8 +3748,7 @@ function describeTransactionResult(result: xdr.TransactionResult | undefined): s
     const op = opResults[0];
     if (op && op.type === 'opInner') {
       const tr = op.tr;
-      const opCode =
-        tr.type === 'invokeHostFunction' ? tr.invokeHostFunctionResult.type : tr.type;
+      const opCode = tr.type === 'invokeHostFunction' ? tr.invokeHostFunctionResult.type : tr.type;
       return opCode ? `${code} (${opCode})` : code;
     }
     return code;

@@ -1,12 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk';
+import { Keypair, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
+import { ContractResponseError } from '@stellar-starter-kit/types';
+import { StreamsError } from './index';
 import {
   CONTRACT_ID,
   PUBLIC_KEY,
   fakeTransport,
+  invokedArgs,
   invokedCall,
   makeClient,
   simulateByMethod,
+  simulationError,
   simulationSuccess,
   streamScVal,
 } from './test-helpers';
@@ -41,6 +45,17 @@ describe('read call decoding', () => {
         ),
         claimable: nativeToScVal(1_250_000_000n, { type: 'i128' }),
         vested: nativeToScVal(2_500_000_000n, { type: 'i128' }),
+        unvested: nativeToScVal(750_000_000n, { type: 'i128' }),
+        preview_withdraw: nativeToScVal(
+          { gross: 250_000_000n, fee: 6_250_000n, net: 243_750_000n },
+          {
+            type: {
+              gross: ['symbol', 'i128'],
+              fee: ['symbol', 'i128'],
+              net: ['symbol', 'i128'],
+            },
+          },
+        ),
         next_stream_id: nativeToScVal(9_007_199_254_740_993n, { type: 'u64' }),
       }),
     );
@@ -93,6 +108,67 @@ describe('read call decoding', () => {
     await expect(client.vested(7)).resolves.toBe(2_500_000_000n);
   });
 
+  it('decodes unvested as a bigint for bigint, number and string ids', async () => {
+    const client = makeClient({ transport: rpc });
+
+    await expect(client.getUnvested(7n)).resolves.toBe(750_000_000n);
+    await expect(client.getUnvested(7)).resolves.toBe(750_000_000n);
+    await expect(client.getUnvested('7')).resolves.toBe(750_000_000n);
+
+    const calls = rpc.simulateTransaction.mock.calls.map(([tx]) => ({
+      call: invokedCall(tx),
+      args: invokedArgs(tx).map((arg) => scValToNative(arg)),
+    }));
+    expect(calls).toEqual([
+      { call: { contractId: CONTRACT_ID, method: 'unvested' }, args: [7n] },
+      { call: { contractId: CONTRACT_ID, method: 'unvested' }, args: [7n] },
+      { call: { contractId: CONTRACT_ID, method: 'unvested' }, args: [7n] },
+    ]);
+  });
+
+  it('decodes preview_withdraw into gross, fee and net bigints', async () => {
+    const client = makeClient({ transport: rpc });
+
+    await expect(client.previewWithdraw('7')).resolves.toEqual({
+      gross: 250_000_000n,
+      fee: 6_250_000n,
+      net: 243_750_000n,
+    });
+
+    const tx = rpc.simulateTransaction.mock.calls[0]![0];
+    expect(invokedCall(tx)).toEqual({ contractId: CONTRACT_ID, method: 'preview_withdraw' });
+    expect(invokedArgs(tx).map((arg) => scValToNative(arg))).toEqual([7n]);
+  });
+
+  it('validates a malformed preview_withdraw response', async () => {
+    rpc.simulateTransaction.mockResolvedValue(
+      simulationSuccess(
+        xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol('gross'),
+            val: nativeToScVal(250_000_000n, { type: 'i128' }),
+          }),
+        ]),
+      ),
+    );
+
+    await expect(makeClient({ transport: rpc }).previewWithdraw(7)).rejects.toBeInstanceOf(
+      ContractResponseError,
+    );
+  });
+
+  it('accepts an AbortSignal and makes no RPC call when already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('dashboard unmounted'));
+    const client = makeClient({ transport: rpc });
+
+    await expect(client.getUnvested(7, controller.signal)).rejects.toThrow('dashboard unmounted');
+    await expect(client.previewWithdraw(7, controller.signal)).rejects.toThrow(
+      'dashboard unmounted',
+    );
+    expect(rpc.calls()).toBe(0);
+  });
+
   it('decodes next_stream_id as a bigint without precision loss', async () => {
     // 2^53 + 1 is the first integer a JavaScript number cannot represent.
     await expect(makeClient({ transport: rpc }).nextStreamId()).resolves.toBe(
@@ -110,5 +186,47 @@ describe('read call decoding', () => {
       { contractId: CONTRACT_ID, method: 'get_stream' },
       { contractId: CONTRACT_ID, method: 'next_stream_id' },
     ]);
+  });
+});
+
+describe('getStreams batch read', () => {
+  it('returns an empty array without an RPC call', async () => {
+    const rpc = fakeTransport();
+    const client = makeClient({ transport: rpc });
+
+    await expect(client.getStreams([])).resolves.toEqual([]);
+    expect(rpc.calls()).toBe(0);
+  });
+
+  it('returns streams aligned with the input and null for missing ids', async () => {
+    const rpc = fakeTransport();
+    rpc.simulateTransaction.mockResolvedValue(
+      simulationSuccess(
+        xdr.ScVal.scvVec([streamScVal({ id: 7n }), xdr.ScVal.scvVoid(), streamScVal({ id: 9n })]),
+      ),
+    );
+    const client = makeClient({ transport: rpc });
+
+    const streams = await client.getStreams([7, '7', 99, 9n]);
+
+    expect(streams.map((stream) => stream?.id ?? null)).toEqual(['7', '7', null, '9']);
+    expect(rpc.simulateTransaction).toHaveBeenCalledTimes(1);
+    const [tx] = rpc.simulateTransaction.mock.calls[0]!;
+    expect(invokedCall(tx)).toEqual({ contractId: CONTRACT_ID, method: 'get_streams' });
+    // Duplicate ids are encoded once, preserving first-seen order.
+    expect(scValToNative(invokedArgs(tx)[0]!)).toEqual([7n, 99n, 9n]);
+  });
+
+  it('maps a contract error from get_streams', async () => {
+    const rpc = fakeTransport();
+    rpc.simulateTransaction.mockResolvedValue(simulationError('HostError: Error(Contract, #4)'));
+
+    const error = (await makeClient({ transport: rpc })
+      .getStreams([1])
+      .catch((e: unknown) => e)) as StreamsError;
+
+    expect(error).toBeInstanceOf(StreamsError);
+    expect(error.code).toBe('STREAM_NOT_FOUND');
+    expect(error.contractCode).toBe(4);
   });
 });

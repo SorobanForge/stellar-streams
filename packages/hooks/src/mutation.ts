@@ -8,6 +8,14 @@ export interface MutationOptions {
   onSuccess?: (result: { hash: string }) => void;
   /** Called on failure, with the same message exposed as `error`. */
   onError?: (message: string) => void;
+  /**
+   * What the mutation is about, e.g. the stream id a page shows. When it
+   * changes, the hook returns to `idle` (clearing `error`, `errorCode` and
+   * `hash`), so an error for one stream is never shown on another. A call still
+   * in flight for the previous value settles without touching the state or
+   * calling back, and a new call may start at once.
+   */
+  resetKey?: unknown;
 }
 
 export interface MutationResult<TArgs extends unknown[]> {
@@ -64,6 +72,24 @@ export function useContractMutation<TClient extends object, TArgs extends unknow
   const [hash, setHash] = useState<string | null>(null);
   const inFlight = useRef(false);
   const mounted = useRef(true);
+  // Bumped whenever `resetKey` changes: a call started under an older value
+  // must not write its outcome over the new key's state.
+  const generation = useRef(0);
+  const [currentKey, setCurrentKey] = useState<unknown>(options.resetKey);
+  if (!Object.is(currentKey, options.resetKey)) {
+    // Adjusting state while rendering, as React recommends for "reset when a
+    // prop changes": the stale error never reaches the screen.
+    setCurrentKey(options.resetKey);
+    setStatus('idle');
+    setError(null);
+    setErrorCode(null);
+    setHash(null);
+  }
+
+  useEffect(() => {
+    generation.current += 1;
+    inFlight.current = false;
+  }, [currentKey]);
   // Read through a ref so `mutate` keeps a stable identity even when a caller
   // passes inline arrow functions.
   const callbacks = useRef(options);
@@ -84,16 +110,19 @@ export function useContractMutation<TClient extends object, TArgs extends unknow
       if (!client || !run || inFlight.current) return null;
 
       inFlight.current = true;
+      const started = generation.current;
+      // Still current: mounted, and no `resetKey` change since the call began.
+      const current = () => mounted.current && generation.current === started;
       setStatus('pending');
       setError(null);
       setErrorCode(null);
       setHash(null);
       try {
         const result = await run(client, ...args);
-        // A transaction that settles after unmount has no UI left to update;
-        // ignore it rather than writing state or firing another component's
-        // callback late.
-        if (mounted.current) {
+        // A transaction that settles after unmount, or after the caller moved
+        // on to another `resetKey`, has no UI left to update; ignore it rather
+        // than writing state or firing another component's callback late.
+        if (current()) {
           setHash(result.hash);
           setStatus('success');
           callbacks.current.onSuccess?.(result);
@@ -102,7 +131,7 @@ export function useContractMutation<TClient extends object, TArgs extends unknow
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Transaction failed';
         const code = errorCodeOf(err);
-        if (mounted.current) {
+        if (current()) {
           setError(message);
           setErrorCode(code);
           setStatus('error');
@@ -110,7 +139,7 @@ export function useContractMutation<TClient extends object, TArgs extends unknow
         }
         return null;
       } finally {
-        inFlight.current = false;
+        if (generation.current === started) inFlight.current = false;
       }
     },
     [client, run],

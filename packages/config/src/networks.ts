@@ -1,5 +1,38 @@
 import { Network, NetworkConfig } from './types.js';
 
+/** Canonical passphrase of every supported network. */
+const NETWORK_PASSPHRASES: Readonly<Record<Network, string>> = {
+  testnet: 'Test SDF Network ; September 2015',
+  mainnet: 'Public Global Stellar Network ; September 2015',
+  local: 'Standalone Network ; February 2017',
+};
+
+/** Error raised when a network name is not one of the supported networks. */
+export class UnknownNetworkError extends Error {
+  readonly network: string;
+
+  constructor(network: string) {
+    super(
+      `Unknown network "${network}". Expected one of: ${Object.keys(NETWORK_PASSPHRASES).join(', ')}.`,
+    );
+    this.name = 'UnknownNetworkError';
+    this.network = network;
+  }
+}
+
+/**
+ * Get the canonical passphrase for a network
+ * Throws UnknownNetworkError when the name is not a supported network, which can
+ * happen at runtime when it comes from an environment variable or a CLI flag
+ */
+export function passphraseFor(network: Network): string {
+  // Own keys only, so inherited names such as "toString" are rejected too.
+  if (!Object.prototype.hasOwnProperty.call(NETWORK_PASSPHRASES, network)) {
+    throw new UnknownNetworkError(String(network));
+  }
+  return NETWORK_PASSPHRASES[network];
+}
+
 /**
  * Predefined network configurations for known Stellar networks
  */
@@ -8,21 +41,21 @@ export const KNOWN_NETWORKS: Record<Network, NetworkConfig> = {
     network: 'testnet',
     horizonUrl: 'https://horizon-testnet.stellar.org',
     sorobanRpcUrl: 'https://soroban-testnet.stellar.org',
-    networkPassphrase: 'Test SDF Network ; September 2015',
+    networkPassphrase: passphraseFor('testnet'),
     expertUrl: 'https://stellar.expert/explorer/testnet',
   },
   mainnet: {
     network: 'mainnet',
     horizonUrl: 'https://horizon.stellar.org',
     sorobanRpcUrl: 'https://soroban-mainnet.stellar.org',
-    networkPassphrase: 'Public Global Stellar Network ; September 2015',
+    networkPassphrase: passphraseFor('mainnet'),
     expertUrl: 'https://stellar.expert/explorer/public',
   },
   local: {
     network: 'local',
     horizonUrl: 'http://localhost:8000',
     sorobanRpcUrl: 'http://localhost:8000/soroban/rpc',
-    networkPassphrase: 'Standalone Network ; February 2017',
+    networkPassphrase: passphraseFor('local'),
     expertUrl: 'http://localhost:3000',
   },
 };

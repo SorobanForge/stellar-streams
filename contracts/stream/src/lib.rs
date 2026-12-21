@@ -110,6 +110,8 @@ pub struct Stream {
     pub start_time: u64,
     pub end_time: u64,
     pub cliff_time: u64,
+    /// Issue #528: ledger timestamp recorded when the stream was created.
+    pub created_at: u64,
     pub label: String,
     pub reference: String,
     pub cancelled: bool,
@@ -136,6 +138,8 @@ pub enum DataKey {
     Admin,
     Treasury,
     FeeBps,
+    /// Issue #525: stream ids held by each recipient, in creation order.
+    RecipientStreams(Address),
 }
 
 /// Both vesting numbers of a stream, computed from a single storage read.
@@ -160,6 +164,21 @@ pub struct WithdrawPreview {
     /// Protocol fee that would be sent to the treasury.
     pub fee: i128,
     /// Amount the recipient would actually receive.
+    pub net: i128,
+}
+
+/// What a `cancel` call would refund and leave claimable right now. Issue #529:
+/// the sender-side view of the refund split before committing to `cancel`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CancelPreview {
+    /// Unvested amount that would be refunded to the sender.
+    pub refunded: i128,
+    /// Gross vested remainder that would stay claimable by the recipient.
+    pub claimable: i128,
+    /// Protocol fee `withdraw` would charge on the vested remainder.
+    pub fee: i128,
+    /// Net amount the recipient would receive for the vested remainder.
     pub net: i128,
 }
 
@@ -211,6 +230,19 @@ pub struct StreamReduced {
     pub new_total: i128,
     /// The difference refunded to the sender.
     pub refunded: i128,
+}
+
+/// Emitted when the sender brings a stream's end time forward.
+#[contractevent(topics = ["stream", "shortened"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StreamShortened {
+    #[topic]
+    pub id: u64,
+    pub sender: Address,
+    /// The stream's previous end time.
+    pub old_end_time: u64,
+    /// The stream's new end time.
+    pub new_end_time: u64,
 }
 
 /// Emitted when the admin changes the protocol fee.
@@ -367,6 +399,7 @@ impl StreamContract {
             start_time,
             end_time,
             cliff_time,
+            created_at: env.ledger().timestamp(),
             label,
             reference,
             cancelled: false,
@@ -378,6 +411,7 @@ impl StreamContract {
         env.storage().persistent().set(&key, &stream);
         env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
         env.storage().instance().extend_ttl(LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+        add_recipient_stream(&env, &stream.recipient, id);
 
         StreamCreated {
             id,
@@ -479,6 +513,7 @@ impl StreamContract {
                 start_time,
                 end_time,
                 cliff_time,
+                created_at: env.ledger().timestamp(),
                 label: label.clone(),
                 reference: label.clone(),
                 cancelled: false,
@@ -489,6 +524,7 @@ impl StreamContract {
             let key = DataKey::Stream(id);
             env.storage().persistent().set(&key, &stream);
             env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+            add_recipient_stream(&env, &stream.recipient, id);
 
             StreamCreated {
                 id,
@@ -621,6 +657,46 @@ impl StreamContract {
         Ok(())
     }
 
+    /// Bring a stream's end time forward without changing its total.
+    ///
+    /// Only the stream's sender may call this, and only while the stream is not
+    /// cancelled. `new_end` must be after `start_time`, at or after the cliff,
+    /// and earlier than the current end time. Funds that have already vested
+    /// stay vested and claimable under the shortened schedule.
+    pub fn shorten_stream(env: Env, stream_id: u64, new_end: u64) -> Result<(), StreamError> {
+        let key = DataKey::Stream(stream_id);
+        let mut stream: Stream =
+            env.storage().persistent().get(&key).ok_or(StreamError::StreamNotFound)?;
+
+        stream.sender.require_auth();
+
+        if stream.cancelled {
+            return Err(StreamError::AlreadyCancelled);
+        }
+        if new_end <= stream.start_time || new_end >= stream.end_time {
+            return Err(StreamError::InvalidTimeRange);
+        }
+        if new_end < stream.cliff_time {
+            return Err(StreamError::InvalidCliff);
+        }
+
+        let old_end_time = stream.end_time;
+        stream.end_time = new_end;
+        env.storage().persistent().set(&key, &stream);
+        env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+        env.storage().instance().extend_ttl(LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+
+        StreamShortened {
+            id: stream_id,
+            sender: stream.sender.clone(),
+            old_end_time,
+            new_end_time: new_end,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
     /// Withdraw the currently vested (and not yet withdrawn) amount to `destination`.
     /// Authorized by the stream recipient.
     /// Returns the net amount transferred after any protocol fee.
@@ -697,6 +773,7 @@ impl StreamContract {
         }
 
         env.storage().persistent().remove(&key);
+        remove_recipient_stream(&env, &stream.recipient, stream_id);
         StreamClosed { id: stream_id }.publish(&env);
 
         Ok(())
@@ -771,6 +848,8 @@ impl StreamContract {
         let old_recipient = core::mem::replace(&mut stream.recipient, new_recipient);
         env.storage().persistent().set(&key, &stream);
         env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+        remove_recipient_stream(&env, &old_recipient, stream_id);
+        add_recipient_stream(&env, &stream.recipient, stream_id);
 
         StreamRecipientTransferred {
             id: stream_id,
@@ -923,6 +1002,33 @@ impl StreamContract {
         Ok((vested - stream.withdrawn).max(0))
     }
 
+    /// Claim currently withdrawable amounts for multiple streams in one call.
+    ///
+    /// Returns one entry per requested id, in request order: `Some(claimable)`
+    /// for a known stream and `None` for an unknown id. A stream that is inside
+    /// an active pause reports `Some(0)` instead of failing the whole batch.
+    pub fn claimable_batch(env: Env, ids: Vec<u64>) -> Vec<Option<i128>> {
+        let now = env.ledger().timestamp();
+        let mut results = Vec::new(&env);
+        for id in ids.iter() {
+            let key = DataKey::Stream(id);
+            let stream: Option<Stream> = env.storage().persistent().get(&key);
+            let entry = match stream {
+                Some(stream) => {
+                    if is_actively_paused(&stream, now) {
+                        Some(0)
+                    } else {
+                        let vested = vested_amount(&stream, now);
+                        Some((vested - stream.withdrawn).max(0))
+                    }
+                }
+                None => None,
+            };
+            results.push_back(entry);
+        }
+        results
+    }
+
     /// View the total amount vested so far (withdrawn + claimable).
     pub fn vested(env: Env, stream_id: u64) -> Result<i128, StreamError> {
         let stream: Stream = env
@@ -992,6 +1098,48 @@ impl StreamContract {
         }
         let split = withdraw_split(&env, claimable)?;
         Ok(WithdrawPreview { gross: claimable, fee: split.fee, net: split.net })
+    }
+
+    /// Preview what [`StreamContract::cancel`] would leave refundable and
+    /// claimable right now.
+    pub fn preview_cancel(env: Env, stream_id: u64) -> Result<CancelPreview, StreamError> {
+        let stream: Stream = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Stream(stream_id))
+            .ok_or(StreamError::StreamNotFound)?;
+        let now = env.ledger().timestamp();
+
+        if stream.cancelled {
+            let claimable = (stream.total_amount - stream.withdrawn).max(0);
+            let split = withdraw_split(&env, claimable)?;
+            return Ok(CancelPreview { refunded: 0, claimable, fee: split.fee, net: split.net });
+        }
+
+        if is_actively_paused(&stream, now) {
+            return Err(StreamError::StreamPaused);
+        }
+
+        let vested = vested_amount(&stream, now);
+        let claimable = (vested - stream.withdrawn).max(0);
+        let refunded = (stream.total_amount - vested).max(0);
+        let split = withdraw_split(&env, claimable)?;
+
+        Ok(CancelPreview { refunded, claimable, fee: split.fee, net: split.net })
+    }
+
+    /// The stream ids held by `recipient`, in creation order (issue #525).
+    ///
+    /// New streams are appended as they are created, a transferred stream moves
+    /// to the new recipient's list, and `close_stream` removes it. A recipient
+    /// with no streams gets an empty vector.
+    pub fn get_recipient_streams(env: Env, recipient: Address) -> Vec<u64> {
+        let key = DataKey::RecipientStreams(recipient);
+        let ids: Vec<u64> = env.storage().persistent().get(&key).unwrap_or_else(|| Vec::new(&env));
+        if !ids.is_empty() {
+            env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+        }
+        ids
     }
 
     /// Fetch a stream by id.
@@ -1111,6 +1259,56 @@ fn next_id(env: &Env) -> u64 {
     let id: u64 = env.storage().instance().get(&DataKey::NextId).unwrap_or(1);
     env.storage().instance().set(&DataKey::NextId, &(id + 1));
     id
+}
+
+/// Adds `stream_id` to a recipient's index while keeping ids in creation order.
+fn add_recipient_stream(env: &Env, recipient: &Address, stream_id: u64) {
+    let key = DataKey::RecipientStreams(recipient.clone());
+    let ids: Vec<u64> = env.storage().persistent().get(&key).unwrap_or_else(|| Vec::new(env));
+    if ids.iter().any(|existing| existing == stream_id) {
+        return;
+    }
+
+    let mut ordered = Vec::new(env);
+    let mut inserted = false;
+    for existing in ids.iter() {
+        if !inserted && stream_id < existing {
+            ordered.push_back(stream_id);
+            inserted = true;
+        }
+        ordered.push_back(existing);
+    }
+    if !inserted {
+        ordered.push_back(stream_id);
+    }
+
+    env.storage().persistent().set(&key, &ordered);
+    env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+}
+
+/// Removes `stream_id` from a recipient's index and drops an empty entry.
+fn remove_recipient_stream(env: &Env, recipient: &Address, stream_id: u64) {
+    let key = DataKey::RecipientStreams(recipient.clone());
+    let Some(ids) = env.storage().persistent().get::<_, Vec<u64>>(&key) else {
+        return;
+    };
+    if !ids.iter().any(|existing| existing == stream_id) {
+        return;
+    }
+
+    let mut remaining = Vec::new(env);
+    for existing in ids.iter() {
+        if existing != stream_id {
+            remaining.push_back(existing);
+        }
+    }
+
+    if remaining.is_empty() {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &remaining);
+        env.storage().persistent().extend_ttl(&key, LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
+    }
 }
 
 /// Whether `stream` is inside a pause window that has not lapsed yet.

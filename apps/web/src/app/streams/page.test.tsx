@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import type { Stream } from '@stellar-starter-kit/types';
 import StreamsDashboard from './page';
 import * as streamCsv from '../../lib/stream-csv';
@@ -74,6 +74,13 @@ vi.mock('next/dynamic', () => ({
 // header chrome is not what these tests exercise.
 vi.mock('../../components/AppHeader', () => ({
   AppHeader: () => null,
+}));
+
+// The `?id=` shared-link lookup reads the URL through next/navigation;
+// tests drive it by setting `searchParamsState.current` before rendering.
+const searchParamsState = vi.hoisted(() => ({ current: '' }));
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(searchParamsState.current),
 }));
 
 vi.mock('next/link', () => ({
@@ -644,5 +651,432 @@ describe('StreamsDashboard - Pause and Resume controls (Issue #349)', () => {
         /Contract error: unauthorized/i,
       );
     });
+  });
+});
+
+describe('StreamsDashboard - stream lookup by URL parameter (#599)', () => {
+  const SENDER = 'GSENDER1111111111111111111111111111111111111111111111111';
+  const stream: Stream = {
+    id: '123',
+    sender: SENDER,
+    recipient: 'GRECIPIENT222222222222222222222222222222222222222222222222',
+    token: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+    totalAmount: '1000000000',
+    withdrawn: '0',
+    startTime: 1_700_000_000,
+    endTime: 1_700_100_000,
+    cliffTime: 1_700_000_000,
+    cancelled: false,
+    label: '',
+    reference: '',
+    pausedAt: null,
+    totalPaused: 0,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    searchParamsState.current = '';
+    vi.spyOn(StreamsClient.prototype, 'getStream').mockImplementation(
+      async (id: bigint | number | string) => (String(id) === '123' ? stream : null),
+    );
+    vi.spyOn(StreamsClient.prototype, 'claimable').mockResolvedValue(0n);
+    vi.spyOn(StreamsClient.prototype, 'getTokenMetadata').mockResolvedValue({
+      contractId: stream.token,
+      decimals: 7,
+      symbol: 'XLM',
+    });
+    vi.spyOn(StreamsClient.prototype, 'getConfig').mockResolvedValue({
+      admin: SENDER,
+      treasury: SENDER,
+      feeBps: 0,
+    });
+    vi.mocked(wallets.useWallet).mockReturnValue({
+      activeAddress: SENDER,
+      isConnected: true,
+      isConnecting: false,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      signTransaction: vi.fn(async () => 'signed-xdr'),
+    } as unknown as ReturnType<typeof wallets.useWallet>);
+    vi.mocked(hooks.useStreams).mockReturnValue({
+      streams: [],
+      loading: false,
+      loadingMore: false,
+      hasMore: false,
+      loadMore: vi.fn(),
+      error: null,
+      refresh: vi.fn(),
+    });
+  });
+
+  it('loads the stream named by ?id= on first render', async () => {
+    searchParamsState.current = 'id=123';
+    render(<StreamsDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Stream #123')).toBeTruthy();
+    });
+    expect(StreamsClient.prototype.getStream).toHaveBeenCalledWith('123');
+    expect((screen.getByPlaceholderText('Stream id') as HTMLInputElement).value).toBe('123');
+  });
+
+  it('shows a validation message for an invalid ?id= instead of querying', async () => {
+    searchParamsState.current = 'id=not-a-stream';
+    render(<StreamsDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/invalid stream id/i)).toBeTruthy();
+    });
+    expect(StreamsClient.prototype.getStream).not.toHaveBeenCalled();
+  });
+
+  it('still loads through the lookup form, and validates it the same way', async () => {
+    render(<StreamsDashboard />);
+    const idInput = screen.getByPlaceholderText('Stream id');
+
+    fireEvent.change(idInput, { target: { value: '-4' } });
+    fireEvent.click(screen.getByRole('button', { name: /load/i }));
+    expect(screen.getByText(/invalid stream id/i)).toBeTruthy();
+    expect(StreamsClient.prototype.getStream).not.toHaveBeenCalled();
+
+    fireEvent.change(idInput, { target: { value: '123' } });
+    fireEvent.click(screen.getByRole('button', { name: /load/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Stream #123')).toBeTruthy();
+    });
+    expect(StreamsClient.prototype.getStream).toHaveBeenCalledWith('123');
+  });
+});
+
+const STATUS_SENDER = 'GSENDER1111111111111111111111111111111111111111111111111';
+const STATUS_NOW = Math.floor(Date.now() / 1000);
+
+function statusStream(
+  id: string,
+  schedule: 'scheduled' | 'running' | 'completed' | 'cancelled',
+): Stream {
+  const base: Stream = {
+    id,
+    sender: STATUS_SENDER,
+    recipient: 'GRECIPIENT222222222222222222222222222222222222222222222222',
+    token: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+    totalAmount: '1000000000',
+    withdrawn: '0',
+    startTime: STATUS_NOW - 3600,
+    endTime: STATUS_NOW + 3600,
+    cliffTime: STATUS_NOW - 3600,
+    cancelled: false,
+    label: '',
+    reference: '',
+    pausedAt: null,
+    totalPaused: 0,
+  };
+  if (schedule === 'scheduled') {
+    return { ...base, startTime: STATUS_NOW + 3600, cliffTime: STATUS_NOW + 3600 };
+  }
+  if (schedule === 'completed') {
+    return {
+      ...base,
+      startTime: STATUS_NOW - 7200,
+      cliffTime: STATUS_NOW - 7200,
+      endTime: STATUS_NOW - 3600,
+    };
+  }
+  if (schedule === 'cancelled') {
+    return { ...base, cancelled: true };
+  }
+  return base;
+}
+
+function mockConnectedWallet() {
+  vi.mocked(wallets.useWallet).mockReturnValue({
+    activeAddress: STATUS_SENDER,
+    isConnected: true,
+    isConnecting: false,
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    signTransaction: vi.fn(async () => 'signed-xdr'),
+  } as unknown as ReturnType<typeof wallets.useWallet>);
+}
+
+function mockEmptyListing() {
+  vi.mocked(hooks.useStreams).mockReturnValue({
+    streams: [],
+    loading: false,
+    loadingMore: false,
+    hasMore: false,
+    loadMore: vi.fn(),
+    error: null,
+    refresh: vi.fn(),
+  });
+}
+
+function chooseStatus(label: string) {
+  fireEvent.click(screen.getByRole('combobox', { name: /filter streams by status/i }));
+  fireEvent.click(screen.getByRole('option', { name: label }));
+}
+
+describe('StreamsDashboard - status filter (#602)', () => {
+  const running = statusStream('201', 'running');
+  const scheduled = statusStream('202', 'scheduled');
+  const completed = statusStream('203', 'completed');
+  const cancelled = statusStream('204', 'cancelled');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    searchParamsState.current = '';
+    window.history.replaceState(null, '', '/');
+    mockConnectedWallet();
+    mockEmptyListing();
+    vi.spyOn(StreamsClient.prototype, 'getStream').mockImplementation(async () => running);
+    vi.spyOn(StreamsClient.prototype, 'claimable').mockResolvedValue(0n);
+    vi.spyOn(StreamsClient.prototype, 'getTokenMetadata').mockResolvedValue({
+      contractId: running.token,
+      decimals: 7,
+      symbol: 'XLM',
+    });
+    vi.spyOn(StreamsClient.prototype, 'getConfig').mockResolvedValue({
+      admin: STATUS_SENDER,
+      treasury: STATUS_SENDER,
+      feeBps: 0,
+    });
+  });
+
+  it('offers All, Scheduled, Running, Cancelled and Completed options', () => {
+    render(<StreamsDashboard initialStreams={[running]} />);
+
+    fireEvent.click(screen.getByRole('combobox', { name: /filter streams by status/i }));
+    for (const label of ['All', 'Scheduled', 'Running', 'Cancelled', 'Completed']) {
+      expect(screen.getByRole('option', { name: label })).toBeTruthy();
+    }
+  });
+
+  it('filters the table to streams matching the selected status', () => {
+    render(<StreamsDashboard initialStreams={[running, scheduled, completed, cancelled]} />);
+
+    chooseStatus('Running');
+    expect(screen.getByText('#201')).toBeTruthy();
+    expect(screen.queryByText('#202')).toBeNull();
+    expect(screen.queryByText('#203')).toBeNull();
+    expect(screen.queryByText('#204')).toBeNull();
+    expect(window.location.search).toBe('?status=running');
+
+    chooseStatus('Scheduled');
+    expect(screen.getByText('#202')).toBeTruthy();
+    expect(screen.queryByText('#201')).toBeNull();
+    expect(window.location.search).toBe('?status=scheduled');
+
+    chooseStatus('Cancelled');
+    expect(screen.getByText('#204')).toBeTruthy();
+    expect(screen.queryByText('#202')).toBeNull();
+    expect(window.location.search).toBe('?status=cancelled');
+
+    chooseStatus('Completed');
+    expect(screen.getByText('#203')).toBeTruthy();
+    expect(screen.queryByText('#204')).toBeNull();
+    expect(window.location.search).toBe('?status=completed');
+
+    chooseStatus('All');
+    expect(screen.getByText('#201')).toBeTruthy();
+    expect(screen.getByText('#202')).toBeTruthy();
+    expect(screen.getByText('#203')).toBeTruthy();
+    expect(screen.getByText('#204')).toBeTruthy();
+    expect(window.location.search).toBe('');
+  });
+
+  it('restores the filter from the URL, so a refresh keeps the selection', () => {
+    searchParamsState.current = 'status=completed';
+    render(<StreamsDashboard initialStreams={[running, scheduled, completed, cancelled]} />);
+
+    expect(screen.getByRole('combobox', { name: /filter streams by status/i }).textContent).toBe(
+      'Completed',
+    );
+    expect(screen.getByText('#203')).toBeTruthy();
+    expect(screen.queryByText('#201')).toBeNull();
+    expect(screen.queryByText('#202')).toBeNull();
+    expect(screen.queryByText('#204')).toBeNull();
+  });
+
+  it('falls back to All for an unknown URL value', () => {
+    searchParamsState.current = 'status=not-a-status';
+    render(<StreamsDashboard initialStreams={[running, completed]} />);
+
+    expect(screen.getByRole('combobox', { name: /filter streams by status/i }).textContent).toBe(
+      'All',
+    );
+    expect(screen.getByText('#201')).toBeTruthy();
+    expect(screen.getByText('#203')).toBeTruthy();
+  });
+
+  it('follows URL changes while mounted', async () => {
+    const { rerender } = render(<StreamsDashboard initialStreams={[running, completed]} />);
+    expect(screen.getByText('#201')).toBeTruthy();
+
+    searchParamsState.current = 'status=completed';
+    rerender(<StreamsDashboard initialStreams={[running, completed]} />);
+
+    await waitFor(() => {
+      expect(screen.queryByText('#201')).toBeNull();
+    });
+    expect(screen.getByText('#203')).toBeTruthy();
+  });
+
+  it('keeps the stream id parameter when the filter changes', async () => {
+    searchParamsState.current = 'id=201';
+    window.history.replaceState(null, '', '/?id=201');
+    render(<StreamsDashboard initialStreams={[running, completed]} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Stream #201')).toBeTruthy();
+    });
+
+    chooseStatus('Completed');
+    expect(window.location.search).toContain('id=201');
+    expect(window.location.search).toContain('status=completed');
+  });
+
+  it('shows the matching empty state for each filter', () => {
+    const cases = [
+      { label: 'Scheduled', streams: [running] },
+      { label: 'Running', streams: [scheduled] },
+      { label: 'Cancelled', streams: [running] },
+      { label: 'Completed', streams: [running] },
+    ];
+
+    for (const testCase of cases) {
+      const { unmount } = render(<StreamsDashboard initialStreams={testCase.streams} />);
+      chooseStatus(testCase.label);
+
+      expect(
+        screen.getByText(`No ${testCase.label.toLowerCase()} streams match this filter.`),
+      ).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Show all streams' })).toBeTruthy();
+
+      unmount();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('shows the address empty state when there are no streams at all', () => {
+    render(<StreamsDashboard initialStreams={[]} />);
+
+    expect(screen.getByText('No streams found for this address.')).toBeTruthy();
+  });
+
+  it('clears the filter from the empty state', () => {
+    render(<StreamsDashboard initialStreams={[running]} />);
+
+    chooseStatus('Completed');
+    expect(screen.getByText('No completed streams match this filter.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all streams' }));
+    expect(screen.getByText('#201')).toBeTruthy();
+    expect(window.location.search).toBe('');
+  });
+});
+
+describe('StreamsDashboard - copy stream link (#604)', () => {
+  const stream = statusStream('123', 'running');
+  const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const originalExecCommand = document.execCommand;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    searchParamsState.current = '';
+    window.history.replaceState(null, '', '/');
+    mockConnectedWallet();
+    mockEmptyListing();
+    vi.spyOn(StreamsClient.prototype, 'getStream').mockResolvedValue(stream);
+    vi.spyOn(StreamsClient.prototype, 'claimable').mockResolvedValue(0n);
+    vi.spyOn(StreamsClient.prototype, 'getTokenMetadata').mockResolvedValue({
+      contractId: stream.token,
+      decimals: 7,
+      symbol: 'XLM',
+    });
+    vi.spyOn(StreamsClient.prototype, 'getConfig').mockResolvedValue({
+      admin: STATUS_SENDER,
+      treasury: STATUS_SENDER,
+      feeBps: 0,
+    });
+  });
+
+  afterEach(() => {
+    if (originalClipboardDescriptor) {
+      Object.defineProperty(navigator, 'clipboard', originalClipboardDescriptor);
+    } else {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: undefined,
+      });
+    }
+    document.execCommand = originalExecCommand;
+  });
+
+  async function loadStream() {
+    render(<StreamsDashboard />);
+    fireEvent.change(screen.getByPlaceholderText('Stream id'), { target: { value: '123' } });
+    fireEvent.click(screen.getByRole('button', { name: /load/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Stream #123')).toBeTruthy();
+    });
+  }
+
+  it('copies the canonical stream URL and announces success', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    await loadStream();
+
+    const button = screen.getByRole('button', { name: 'Copy stream link' });
+    expect(button.getAttribute('type')).toBe('button');
+
+    await act(async () => {
+      fireEvent.click(button);
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = writeText.mock.calls[0][0] as string;
+    expect(copied).toBe(`${window.location.origin}/streams?id=123`);
+    expect(copied).toContain('id=123');
+    expect(screen.getByTestId('notification-banner').textContent).toMatch(/stream link copied/i);
+  });
+
+  it('announces a clipboard failure clearly', async () => {
+    const writeText = vi.fn().mockRejectedValue(new DOMException('Not allowed', 'NotAllowedError'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    document.execCommand = vi.fn().mockReturnValue(false);
+
+    await loadStream();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy stream link' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('notification-banner').textContent).toMatch(
+      /could not copy the stream link/i,
+    );
+    expect(screen.getByText('Copy failed')).toBeTruthy();
+  });
+
+  it('uses a non-submit button so it never submits a surrounding form', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    await loadStream();
+
+    const button = screen.getByRole('button', { name: 'Copy stream link' });
+    expect(button.getAttribute('type')).toBe('button');
   });
 });

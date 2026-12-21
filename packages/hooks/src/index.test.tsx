@@ -14,9 +14,12 @@ const STREAM: Stream = {
   totalAmount: '1000',
   withdrawn: '0',
   startTime: 0,
-  endTime: 100,
+  // Still streaming: a stream past its end is final and is no longer polled.
+  endTime: 4_102_444_800,
   cliffTime: 0,
   cancelled: false,
+  pausedAt: null,
+  totalPaused: 0,
 };
 
 interface MockClient {
