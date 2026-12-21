@@ -74,6 +74,11 @@ export interface WalletContextType {
     opts?: { network?: string; networkPassphrase?: string },
   ) => Promise<string>;
   setNetwork: (network: string) => void;
+  /**
+   * Lists the registered wallets whose adapter currently reports available.
+   * A throwing or unloadable adapter is skipped without hiding the others.
+   */
+  getAvailableWallets: () => Promise<WalletType[]>;
 }
 
 const WalletContext = createContext<WalletContextType | undefined>(undefined);
@@ -124,6 +129,53 @@ function adapterFor(provider: WalletType): Promise<WalletAdapter> {
 /** Whether a persisted provider id names a wallet this package can load. */
 function isWalletProvider(value: string): value is WalletType {
   return value in ADAPTER_LOADERS;
+}
+
+/**
+ * Filters adapters down to those that report themselves available.
+ *
+ * A probe that throws is treated as unavailable and logged, like a failed
+ * disconnect, so one broken adapter cannot prevent the other usable wallets
+ * from being listed.
+ */
+export async function filterAvailableAdapters(
+  adapters: readonly WalletAdapter[],
+): Promise<WalletAdapter[]> {
+  const available = await Promise.all(
+    adapters.map(async (adapter): Promise<boolean> => {
+      try {
+        return await adapter.isAvailable();
+      } catch (err) {
+        console.warn(`Wallet availability check failed for ${adapter.id}:`, err);
+        return false;
+      }
+    }),
+  );
+  return adapters.filter((_, index) => available[index]);
+}
+
+/**
+ * Lists the wallet providers whose registered adapter reports itself
+ * available, preserving registry order. Load and availability failures leave
+ * only the broken provider out of the list.
+ */
+export async function getAvailableWallets(
+  loaders: Record<WalletType, () => Promise<WalletAdapter>> = ADAPTER_LOADERS,
+): Promise<WalletType[]> {
+  const providers = Object.keys(loaders) as WalletType[];
+  const loaded = await Promise.all(
+    providers.map(async (provider): Promise<WalletAdapter | null> => {
+      try {
+        return await loaders[provider]();
+      } catch (err) {
+        console.warn(`Wallet adapter failed to load for ${provider}:`, err);
+        return null;
+      }
+    }),
+  );
+  const adapters = loaded.filter((adapter): adapter is WalletAdapter => adapter !== null);
+  const available = new Set((await filterAvailableAdapters(adapters)).map((adapter) => adapter.id));
+  return providers.filter((provider) => available.has(provider));
 }
 
 export function WalletProvider({ children, onError }: WalletProviderProps) {
@@ -371,6 +423,7 @@ export function WalletProvider({ children, onError }: WalletProviderProps) {
         signTransaction,
         signAuthEntry,
         setNetwork,
+        getAvailableWallets,
       }}
     >
       {children}
