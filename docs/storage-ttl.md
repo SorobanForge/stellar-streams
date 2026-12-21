@@ -7,10 +7,10 @@ five seconds per ledger and are approximate.
 
 ## Contract settings
 
-| Contract | Threshold | Extension limit | Storage entries extended |
-| :------- | ---------:| ---------------:| :------------------------ |
-| `stream` | 17,280 ledgers (~1 day) | 518,400 ledgers (~30 days) | Stream records in persistent storage; contract instance on calls that maintain instance state. |
-| `splits` | 17,280 ledgers (~1 day) | 518,400 ledgers (~30 days) | Split records in persistent storage; contract instance on create and distribution operations. |
+| Contract |               Threshold |            Extension limit | Storage entries extended                                                                                                 |
+| :------- | ----------------------: | -------------------------: | :----------------------------------------------------------------------------------------------------------------------- |
+| `stream` | 17,280 ledgers (~1 day) | 518,400 ledgers (~30 days) | Stream records in persistent storage; contract instance on calls that maintain instance state.                           |
+| `splits` | 17,280 ledgers (~1 day) | 518,400 ledgers (~30 days) | Split records in persistent storage; contract instance on create and distribution operations.                            |
 | `escrow` | 17,280 ledgers (~1 day) | 518,400 ledgers (~30 days) | Escrow, milestone, and released-milestone records in persistent storage; contract instance on state-changing operations. |
 
 The threshold is the remaining TTL below which `extend_ttl` renews an entry.
@@ -68,4 +68,3 @@ refund, or migration operation; token balances held in token contracts are
 separate ledger entries and expiry does not automatically transfer them to a
 new contract. Monitor live-until ledgers and renew records through the
 contract's supported operations before expiry.
-
