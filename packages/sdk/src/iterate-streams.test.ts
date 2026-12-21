@@ -140,9 +140,7 @@ describe('iterateStreams', () => {
     const validStreams = new Set([1n, 2n]);
     rpc.simulateTransaction.mockImplementation(async (tx) => {
       const id = scValToNative(invokedArgs(tx)[0]!) as bigint;
-      return simulationSuccess(
-        validStreams.has(id) ? streamScVal({ id }) : xdr.ScVal.scvVoid(),
-      );
+      return simulationSuccess(validStreams.has(id) ? streamScVal({ id }) : xdr.ScVal.scvVoid());
     });
     rpc.getEvents
       .mockResolvedValueOnce(

@@ -1,12 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { xdr } from '@stellar/stellar-sdk';
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
-import {
-  SplitsError,
-  SPLIT_ERROR_CODES,
-  describeError,
-  type SplitErrorCode,
-} from './index.js';
+import { SplitsError, SPLIT_ERROR_CODES, describeError, type SplitErrorCode } from './index.js';
 import {
   CONTRACT_ID,
   PUBLIC_KEY,
@@ -47,9 +42,11 @@ describe('splits contract error mapping', () => {
   });
 
   it('covers every SplitError discriminant in the contract', () => {
-    expect(Object.keys(SPLIT_ERROR_CODES).map(Number).sort((a, b) => a - b)).toEqual(
-      MAPPED_ERRORS.map(([code]) => code),
-    );
+    expect(
+      Object.keys(SPLIT_ERROR_CODES)
+        .map(Number)
+        .sort((a, b) => a - b),
+    ).toEqual(MAPPED_ERRORS.map(([code]) => code));
   });
 
   it('has a human-readable description for every mapped split error', () => {
@@ -98,9 +95,7 @@ describe('SplitsClient raises SplitsError for contract codes', () => {
   });
 
   it('keeps the raw message for an unmapped simulation code', async () => {
-    rpc.simulateTransaction.mockResolvedValue(
-      simulationError('HostError: Error(Contract, #99)'),
-    );
+    rpc.simulateTransaction.mockResolvedValue(simulationError('HostError: Error(Contract, #99)'));
 
     const error = (await makeSplitsClient({ transport: rpc })
       .getSplit(7)
