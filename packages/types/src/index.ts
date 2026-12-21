@@ -38,8 +38,10 @@ export interface Stream {
   /** Optional external reference (invoice or grant id); empty when none was set. */
   reference: string;
   cancelled: boolean;
-  pausedAt?: number | null;
-  totalPaused?: number;
+  /** Timestamp at which the stream was last paused, or `null` when running. */
+  pausedAt: number | null;
+  /** Total seconds the stream has spent paused. */
+  totalPaused: number;
 }
 
 /** Raw values returned by the Soroban `stream` contract. */

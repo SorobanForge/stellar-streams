@@ -569,6 +569,31 @@ describe('vesting math', () => {
     expect(formatBps(2_550)).toBe('25.5%');
   });
 
+  it('keeps the truncating rounding rule for ordinary progress values', () => {
+    expect(computeProgressBps(schedule, 1)).toBe(10);
+    expect(computeProgressBps(schedule, 333)).toBe(3_330);
+    expect(computeProgressBps(schedule, 999)).toBe(9_990);
+  });
+
+  it('folds paused time out of the progress calculation', () => {
+    // Same pause windows as computeVestedAmount: 500 seconds already paused,
+    // or a pending pause at t=250 evaluated at t=750.
+    expect(computeProgressBps({ ...schedule, totalPaused: 500 }, 1_000)).toBe(5_000);
+    expect(computeProgressBps({ ...schedule, pausedAt: 250 }, 750)).toBe(2_500);
+  });
+
+  it('clamps progress above the total to 100 percent', () => {
+    // A negative pause count credits more than the full duration; the result
+    // must still stop at 10000 basis points.
+    expect(computeProgressBps({ ...schedule, totalPaused: -500 }, 500)).toBe(10_000);
+    expect(computeProgressBps(schedule, 5_000)).toBe(10_000);
+  });
+
+  it('clamps negative vested values to 0 percent', () => {
+    expect(computeProgressBps({ ...schedule, totalPaused: 5_000 }, 500)).toBe(0);
+    expect(computeProgressBps({ ...schedule, totalAmount: -1_000n }, 500)).toBe(0);
+  });
+
   it('keeps the pre-pause results when no pause fields are passed', () => {
     expect(computeVestedAmount(schedule, 250)).toBe(250n);
     expect(computeVestedAmount(schedule, 1_000)).toBe(1_000n);
