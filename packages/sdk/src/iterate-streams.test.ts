@@ -175,7 +175,7 @@ describe('iterateStreams', () => {
     expect(rpc.getEvents.mock.calls[0]![0]).toEqual(
       expect.objectContaining({ startLedger: 10, limit: 5 }),
     );
-    expect(rpc.getEvents.mock.calls[0]![0].endLedger).toBeUndefined();
+    expect(rpc.getEvents.mock.calls[0]![0]).not.toHaveProperty('endLedger');
     expect(rpc.getEvents.mock.calls[2]![0]).toEqual(
       expect.objectContaining({ cursor: eventId(11), limit: 5 }),
     );
