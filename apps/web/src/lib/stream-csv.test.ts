@@ -21,6 +21,8 @@ describe('stream-csv export', () => {
     cancelled: false,
     label: 'Engineering Bonus',
     reference: 'INV-2024-001',
+    pausedAt: null,
+    totalPaused: 0,
   };
 
   it('generates filename including network and connected address', () => {

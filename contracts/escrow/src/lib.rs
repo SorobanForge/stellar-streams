@@ -131,6 +131,16 @@ pub struct EscrowCancelled {
     pub payer: Address,
 }
 
+/// Emitted when the payer and payee agree to move an escrow deadline later.
+#[contractevent(topics = ["escrow", "deadline_extended"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EscrowDeadlineExtended {
+    #[topic]
+    pub id: u64,
+    pub old_deadline: u64,
+    pub new_deadline: u64,
+}
+
 /// Emitted when a milestone schedule is attached to an escrow.
 #[contractevent(topics = ["escrow", "milestones_configured"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -522,6 +532,51 @@ impl EscrowContract {
         env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
 
         ArbiterChanged { id, old_arbiter, new_arbiter }.publish(&env);
+
+        Ok(())
+    }
+
+    /// Move the deadline of an escrow later with the consent of both parties.
+    ///
+    /// The caller must be the payer or the payee, and both the payer and the
+    /// payee must authorize the call even though only one of them submits it.
+    /// Only escrows that are still `Created` or `Funded` can be extended, and
+    /// `new_deadline` must be strictly later than the stored deadline.
+    pub fn extend_deadline(
+        env: Env,
+        id: u64,
+        caller: Address,
+        new_deadline: u64,
+    ) -> Result<(), EscrowError> {
+        let key = DataKey::Escrow(id);
+        let mut escrow: Escrow =
+            env.storage().persistent().get(&key).ok_or(EscrowError::EscrowNotFound)?;
+
+        match escrow.status {
+            EscrowStatus::Created | EscrowStatus::Funded => {}
+            _ => return Err(EscrowError::InvalidStateTransition),
+        }
+
+        caller.require_auth();
+        if caller != escrow.payer && caller != escrow.payee {
+            return Err(EscrowError::UnauthorizedOperation);
+        }
+
+        // One caller submits the transaction, but both parties must consent to
+        // the new deadline.
+        escrow.payer.require_auth();
+        escrow.payee.require_auth();
+
+        if new_deadline <= escrow.deadline {
+            return Err(EscrowError::InvalidDeadline);
+        }
+
+        let old_deadline = escrow.deadline;
+        escrow.deadline = new_deadline;
+        env.storage().persistent().set(&key, &escrow);
+        env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_LIMIT);
+
+        EscrowDeadlineExtended { id, old_deadline, new_deadline }.publish(&env);
 
         Ok(())
     }

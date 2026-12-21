@@ -42,6 +42,31 @@ describe('networks', () => {
     });
   });
 
+  describe('network presets', () => {
+    const presets = [
+      ['local', 'Standalone Network ; February 2017'],
+      ['testnet', 'Test SDF Network ; September 2015'],
+      ['mainnet', 'Public Global Stellar Network ; September 2015'],
+    ] as const;
+
+    it('covers exactly the local, testnet and mainnet presets', () => {
+      expect(Object.keys(KNOWN_NETWORKS).sort()).toEqual(['local', 'mainnet', 'testnet']);
+    });
+
+    it.each(presets)('%s preset carries its matching passphrase', (network, passphrase) => {
+      expect(KNOWN_NETWORKS[network].network).toBe(network);
+      expect(KNOWN_NETWORKS[network].networkPassphrase).toBe(passphrase);
+      expect(isPassphraseForNetwork(passphrase, network)).toBe(true);
+      expect(getNetworkByPassphrase(passphrase)).toBe(network);
+      // A preset passphrase must not validate against any other preset.
+      for (const [other] of presets) {
+        if (other !== network) {
+          expect(isPassphraseForNetwork(passphrase, other)).toBe(false);
+        }
+      }
+    });
+  });
+
   describe('getNetworkByPassphrase', () => {
     it('should return testnet for testnet passphrase', () => {
       const network = getNetworkByPassphrase('Test SDF Network ; September 2015');
