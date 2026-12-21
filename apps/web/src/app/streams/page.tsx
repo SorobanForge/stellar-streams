@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import {
   ArrowLeft,
@@ -81,6 +82,7 @@ import {
 } from '../../lib/stream-validation';
 import { downloadCsv, exportStreamsToCsv, getStreamsCsvFilename } from '../../lib/stream-csv';
 import { formatStreamAmount } from '../../lib/stream-amount';
+import { parseStreamLookupId } from '../../lib/stream-lookup';
 
 // framer-motion stays out of the initial route bundle; the banner only loads
 // when an error/success message is shown.
@@ -125,8 +127,12 @@ export default function StreamsDashboardPage({
   if (!config) {
     return <ConfigurationError errors={environmentErrors} />;
   }
+  // `useSearchParams` (the `?id=` shared-link lookup) needs a Suspense
+  // boundary so the rest of the route can still prerender.
   return (
-    <StreamsDashboard config={config} contractId={contractId} initialStreams={initialStreams} />
+    <Suspense fallback={null}>
+      <StreamsDashboard config={config} contractId={contractId} initialStreams={initialStreams} />
+    </Suspense>
   );
 }
 
@@ -170,6 +176,7 @@ export function StreamsDashboard({
 
   // Lookup.
   const [lookupId, setLookupId] = useState('');
+  const [lookupError, setLookupError] = useState<string | null>(null);
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [stream, setStream] = useState<Stream | null>(null);
   const [contractClaimable, setContractClaimable] = useState<bigint>(0n);
@@ -274,6 +281,49 @@ export function StreamsDashboard({
     },
     [client, notify, network],
   );
+
+  // Validates before querying: an invalid id is a message under the form,
+  // never a contract call. A valid lookup also writes `?id=` into the URL
+  // (without a navigation) so the address bar is a shareable link.
+  const handleLookup = useCallback(
+    (raw: string) => {
+      const parsed = parseStreamLookupId(raw);
+      if (!parsed.ok) {
+        setLookupError(parsed.error);
+        return;
+      }
+      setLookupError(null);
+      setLookupId(parsed.id);
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.set('id', parsed.id);
+        window.history.replaceState(null, '', url);
+      }
+      void loadStream(parsed.id);
+    },
+    [loadStream],
+  );
+
+  // A shared link (`/streams?id=123`) opens that stream on first render.
+  // Each distinct parameter value is handled once, so wallet/client changes
+  // re-rendering the page do not refetch, and the form's own URL sync above
+  // does not loop back into a second load.
+  const searchParams = useSearchParams();
+  const urlId = searchParams.get('id');
+  const handledUrlId = useRef<string | null>(null);
+  useEffect(() => {
+    if (urlId === null || handledUrlId.current === urlId) return;
+    handledUrlId.current = urlId;
+    setLookupId(urlId);
+    const parsed = parseStreamLookupId(urlId);
+    if (!parsed.ok) {
+      setLookupError(parsed.error);
+      return;
+    }
+    setLookupError(null);
+    setLookupId(parsed.id);
+    if (isContractConfigured) void loadStream(parsed.id);
+  }, [urlId, isContractConfigured, loadStream]);
 
   // The mutation hooks own the pending/error/hash state that used to be
   // hand-rolled here, and refresh the inspected stream once a write confirms.
@@ -539,10 +589,7 @@ export function StreamsDashboard({
       cell: (item) => (
         <button
           type="button"
-          onClick={() => {
-            setLookupId(item.id);
-            void loadStream(item.id);
-          }}
+          onClick={() => handleLookup(item.id)}
           className="text-purple-400 underline hover:text-purple-300"
         >
           Inspect
@@ -782,9 +829,17 @@ export function StreamsDashboard({
               <div className="flex gap-3">
                 <input
                   value={lookupId}
-                  onChange={(e) => setLookupId(e.target.value)}
+                  onChange={(e) => {
+                    setLookupId(e.target.value);
+                    if (lookupError) setLookupError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleLookup(lookupId);
+                  }}
                   placeholder="Stream id"
                   list="recent-stream-ids"
+                  aria-invalid={Boolean(lookupError)}
+                  aria-describedby={lookupError ? 'stream-lookup-error' : undefined}
                   className="border-input bg-background text-foreground placeholder:text-muted-foreground w-full rounded-xl border px-4 py-2.5 font-mono text-sm focus:border-purple-500 focus:outline-none"
                 />
                 <datalist id="recent-stream-ids">
@@ -793,7 +848,7 @@ export function StreamsDashboard({
                   ))}
                 </datalist>
                 <button
-                  onClick={() => loadStream(lookupId)}
+                  onClick={() => handleLookup(lookupId)}
                   disabled={loadingStream || !lookupId}
                   className="inline-flex items-center gap-2 rounded-xl bg-purple-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-purple-500 disabled:pointer-events-none disabled:opacity-40"
                 >
@@ -805,6 +860,12 @@ export function StreamsDashboard({
                   Load
                 </button>
               </div>
+
+              {lookupError && (
+                <p id="stream-lookup-error" role="alert" className="mt-2 text-xs text-rose-300">
+                  {lookupError}
+                </p>
+              )}
 
               <div className="mt-2 flex h-5 items-center justify-between text-[10px] text-slate-500">
                 <span>

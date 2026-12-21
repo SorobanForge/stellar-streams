@@ -83,6 +83,56 @@ describe('createFakeTransport', () => {
     });
   });
 
+  it('reports a deterministic ledger time until setLedgerTime moves it', async () => {
+    const transport = createFakeTransport();
+    expect(transport.getLedgerTime()).toBe(0);
+
+    // No wall clock anywhere: the default is fixed, and every ledger
+    // response agrees on it.
+    await expect(server().getLatestLedger()).resolves.toMatchObject({ closeTime: '0' });
+    await expect(server().sendTransaction(nextStreamIdTx())).resolves.toMatchObject({
+      latestLedgerCloseTime: 0,
+    });
+
+    transport.setLedgerTime(1_700_000_000);
+    expect(transport.getLedgerTime()).toBe(1_700_000_000);
+    await expect(server().getLatestLedger()).resolves.toMatchObject({
+      closeTime: '1700000000',
+    });
+    await expect(server().sendTransaction(nextStreamIdTx())).resolves.toMatchObject({
+      latestLedgerCloseTime: 1_700_000_000,
+    });
+    await expect(server().getTransaction('abc123')).resolves.toMatchObject({
+      latestLedgerCloseTime: 1_700_000_000,
+    });
+
+    // Simulations follow the same clock, including through respondWith.
+    transport.respondWith({ next_stream_id: nativeToScVal(7n, { type: 'u64' }) });
+    const simulation = await server().simulateTransaction(nextStreamIdTx());
+    expect(simulation).toMatchObject({ latestLedgerCloseTime: 1_700_000_000 });
+
+    // The time holds until it changes again — a vesting boundary test can
+    // step across the boundary explicitly instead of racing Date.now.
+    transport.setLedgerTime(1_700_000_060);
+    await expect(server().getLatestLedger()).resolves.toMatchObject({
+      closeTime: '1700000060',
+    });
+  });
+
+  it('accepts an initial ledgerTime and rejects impossible timestamps', () => {
+    const transport = createFakeTransport({ ledgerTime: 1_500 });
+    expect(transport.getLedgerTime()).toBe(1_500);
+
+    expect(() => transport.setLedgerTime(-1)).toThrow(RangeError);
+    expect(() => transport.setLedgerTime(1.5)).toThrow(RangeError);
+    expect(() => transport.setLedgerTime(Number.NaN)).toThrow(RangeError);
+    // A rejected set leaves the clock where it was.
+    expect(transport.getLedgerTime()).toBe(1_500);
+
+    transport.restore();
+    expect(() => createFakeTransport({ ledgerTime: -5 })).toThrow(RangeError);
+  });
+
   it('restores the real RPC methods', () => {
     const transport = createFakeTransport();
     expect(vi.isMockFunction(SorobanRpc.Server.prototype.getAccount)).toBe(true);
