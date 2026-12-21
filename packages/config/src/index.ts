@@ -1,6 +1,8 @@
 export { parseEnvironment, ENV_VARS, DEFAULTS } from './parse.js';
 export {
   KNOWN_NETWORKS,
+  UnknownNetworkError,
+  passphraseFor,
   getNetworkByPassphrase,
   getNetworkByRpcUrl,
   getNetworkByHorizonUrl,

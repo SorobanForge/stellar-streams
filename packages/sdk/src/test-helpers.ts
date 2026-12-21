@@ -12,6 +12,7 @@ import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 import { vi } from 'vitest';
 import {
   EscrowClient,
+  SplitsClient,
   StreamsClient,
   type StreamsClientOptions,
   type StreamsTransport,
@@ -48,14 +49,17 @@ export class FakeTransport implements StreamsTransport {
     throw new Error('getTransaction was not scripted for this test');
   });
 
-  readonly getLatestLedger = vi.fn<StreamsTransport['getLatestLedger']>(async () => ({
-    id: 'ledger-hash',
-    sequence: LATEST_LEDGER,
-    protocolVersion: '22',
-    closeTime: '0',
-    headerXdr: undefined,
-    metadataXdr: undefined,
-  }) as unknown as SorobanRpc.Api.GetLatestLedgerResponse);
+  readonly getLatestLedger = vi.fn<StreamsTransport['getLatestLedger']>(
+    async () =>
+      ({
+        id: 'ledger-hash',
+        sequence: LATEST_LEDGER,
+        protocolVersion: '22',
+        closeTime: '0',
+        headerXdr: undefined,
+        metadataXdr: undefined,
+      }) as unknown as SorobanRpc.Api.GetLatestLedgerResponse,
+  );
 
   readonly getEvents = vi.fn<StreamsTransport['getEvents']>(async () => {
     throw new Error('getEvents was not scripted for this test');
@@ -156,6 +160,10 @@ export function makeEscrowClient(overrides: Partial<StreamsClientOptions> = {}):
   return new EscrowClient(clientOptions(overrides));
 }
 
+export function makeSplitsClient(overrides: Partial<StreamsClientOptions> = {}): SplitsClient {
+  return new SplitsClient(clientOptions(overrides));
+}
+
 /** A successful simulation whose return value is `retval`. */
 export function simulationSuccess(retval: xdr.ScVal, overrides: Record<string, unknown> = {}) {
   return {
@@ -233,6 +241,52 @@ export function streamScVal(overrides: Partial<Record<string, unknown>> = {}): x
       withdrawn: ['symbol', 'i128'],
     },
   });
+}
+
+/** Encodes a `Split` struct the way the contract's `get_split` returns it. */
+export function splitScVal(overrides: Partial<Record<string, unknown>> = {}): xdr.ScVal {
+  const value = {
+    creator: PUBLIC_KEY,
+    distributed: false,
+    id: 1n,
+    recipients: [PUBLIC_KEY],
+    shares: [100],
+    total_shares: 100,
+    ...overrides,
+  } as {
+    creator: string;
+    distributed: boolean;
+    id: bigint;
+    recipients: string[];
+    shares: number[];
+    total_shares: number;
+  };
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('creator'),
+      val: new Address(value.creator).toScVal(),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('distributed'),
+      val: xdr.ScVal.scvBool(value.distributed),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('id'),
+      val: nativeToScVal(value.id, { type: 'u64' }),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('recipients'),
+      val: xdr.ScVal.scvVec(value.recipients.map((recipient) => new Address(recipient).toScVal())),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('shares'),
+      val: xdr.ScVal.scvVec(value.shares.map((share) => nativeToScVal(share, { type: 'u32' }))),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('total_shares'),
+      val: nativeToScVal(value.total_shares, { type: 'u32' }),
+    }),
+  ]);
 }
 
 /** Encodes an `Escrow` struct the way the contract's `get_escrow` returns it. */
@@ -376,10 +430,13 @@ export function createdEvent(
     amount = 1_000_000_000n,
     ...event
   } = overrides as { sender?: string; recipient?: string; amount?: bigint };
+  const ledger = (event as { ledger?: number }).ledger ?? 100;
   return {
-    id: '0000000001-0000000001',
+    // Unique per ledger and stream, as real event ids are, so a scan that
+    // skips already-seen events never mistakes two events for one.
+    id: `${String(ledger).padStart(19, '0')}-${String(id).padStart(10, '0')}`,
     type: 'contract',
-    ledger: 100,
+    ledger,
     contractId: new Contract(CONTRACT_ID),
     topic: [
       xdr.ScVal.scvSymbol('stream'),

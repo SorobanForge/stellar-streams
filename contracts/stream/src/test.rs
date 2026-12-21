@@ -3,13 +3,16 @@
 use super::*;
 use proptest::prelude::*;
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
-    Env, Event, IntoVal, String, Val, Vec,
+    testutils::{
+        storage::{Instance as _, Persistent as _},
+        Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
+    },
+    vec, Env, Event, IntoVal, String, Val, Vec,
 };
 
 #[path = "../../test-support/test_support.rs"]
 mod support;
-use support::{account, advance_time, empty_string, TestToken};
+use support::{account, advance_time, empty_string, events_with_topics, TestToken};
 
 fn register(env: &Env) -> StreamContractClient<'_> {
     StreamContractClient::new(env, &env.register(StreamContract, ()))
@@ -658,6 +661,26 @@ fn test_metadata_length_limits() {
 }
 
 #[test]
+fn test_multibyte_label_at_byte_limit_is_accepted_and_preserved() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    // Thirty-two two-byte UTF-8 characters reach the 64-byte cap exactly.
+    let label_bytes = [0xc3, 0xa9].repeat((MAX_LABEL_LEN / 2) as usize);
+    let label = String::from_bytes(&env, &label_bytes);
+    assert_eq!(label.len(), MAX_LABEL_LEN);
+    let reference = empty_string(&env);
+    let id = client
+        .create_stream(&sender, &recipient, &token.id, &1000, &0, &1000, &0, &label, &reference);
+
+    let stored = client.get_stream(&id).unwrap().label;
+    assert_eq!(stored.len(), MAX_LABEL_LEN);
+    assert_eq!(stored, label);
+}
+
+#[test]
 fn test_create_streams_creates_all_in_order() {
     let env = Env::default();
     env.mock_all_auths();
@@ -734,6 +757,7 @@ fn test_create_streams_creates_all_in_order() {
             start_time: 0,
             end_time: 1000,
             cliff_time: 0,
+            created_at: 0,
             label: no_metadata.clone(),
             reference: no_metadata.clone(),
             cancelled: false,
@@ -806,11 +830,21 @@ fn test_create_streams_accepts_exactly_max_batch() {
     assert_eq!(ids.get(MAX_BATCH - 1).unwrap(), MAX_BATCH as u64);
     assert_eq!(client.next_stream_id(), MAX_BATCH as u64 + 1);
 
-    for id in 1..=MAX_BATCH as u64 {
-        assert_eq!(client.get_stream(&id).unwrap().id, id);
+    let mut expected_balance = 0i128;
+    for index in 0..MAX_BATCH {
+        let id = ids.get(index).unwrap();
+        if index > 0 {
+            assert!(id > ids.get(index - 1).unwrap());
+        }
+        let (expected_recipient, expected_amount, _, _, _) = entries.get(index).unwrap();
+        let stream = client.get_stream(&id).unwrap();
+        assert_eq!(stream.id, id);
+        assert_eq!(stream.recipient, expected_recipient);
+        assert_eq!(stream.total_amount, expected_amount);
+        expected_balance += expected_amount;
     }
-    assert_eq!(token.balance(&sender), 0);
-    assert_eq!(token.balance(&client.address), MAX_BATCH as i128 * 100);
+    assert_eq!(token.balance(&sender), MAX_BATCH as i128 * 100 - expected_balance);
+    assert_eq!(token.balance(&client.address), expected_balance);
 }
 
 #[test]
@@ -1030,8 +1064,19 @@ fn test_top_up_rejects_cancelled_stream() {
     advance_time(&env, 300);
     client.cancel(&id);
 
+    let stream_before = client.get_stream(&id).unwrap();
+    let sender_before = token.balance(&sender);
+    let contract_before = token.balance(&client.address);
+    assert_eq!(sender_before, 700);
+
     assert_eq!(client.try_top_up(&id, &500), Err(Ok(StreamError::AlreadyCancelled)));
-    assert_eq!(token.balance(&sender), 700);
+
+    // The rejected top-up moved no tokens and left the cancelled stream untouched.
+    assert_eq!(token.balance(&sender), sender_before);
+    assert_eq!(token.balance(&client.address), contract_before);
+    let stream_after = client.get_stream(&id).unwrap();
+    assert_eq!(stream_after.total_amount, stream_before.total_amount);
+    assert_eq!(stream_after.end_time, stream_before.end_time);
 }
 
 #[test]
@@ -1044,7 +1089,37 @@ fn test_top_up_rejects_completed_stream() {
     let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
     advance_time(&env, 1000);
 
+    let stream_before = client.get_stream(&id).unwrap();
+    let sender_before = token.balance(&sender);
+    let contract_before = token.balance(&client.address);
+
     assert_eq!(client.try_top_up(&id, &500), Err(Ok(StreamError::StreamCompleted)));
+
+    // The rejected top-up moved no tokens and left the completed stream untouched.
+    assert_eq!(token.balance(&sender), sender_before);
+    assert_eq!(token.balance(&client.address), contract_before);
+    let stream_after = client.get_stream(&id).unwrap();
+    assert_eq!(stream_after.total_amount, stream_before.total_amount);
+    assert_eq!(stream_after.end_time, stream_before.end_time);
+}
+
+#[test]
+fn test_top_up_succeeds_after_start_before_end() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 2000);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 500);
+
+    assert_eq!(client.try_top_up(&id, &500), Ok(Ok(())));
+
+    let stream = client.get_stream(&id).unwrap();
+    assert_eq!(stream.total_amount, 1500);
+    assert_eq!(stream.end_time, 1500);
+    assert_eq!(token.balance(&sender), 500);
+    assert_eq!(token.balance(&client.address), 1500);
 }
 
 #[test]
@@ -1277,6 +1352,7 @@ proptest! {
             start_time,
             end_time,
             cliff_time,
+            created_at: 0,
             label: String::from_str(&Env::default(), ""),
             reference: String::from_str(&Env::default(), ""),
             cancelled: false,
@@ -1312,6 +1388,7 @@ proptest! {
             start_time,
             end_time,
             cliff_time,
+            created_at: 0,
             label: String::from_str(&Env::default(), ""),
             reference: String::from_str(&Env::default(), ""),
             cancelled: false,
@@ -1347,6 +1424,7 @@ proptest! {
             start_time,
             end_time,
             cliff_time,
+            created_at: 0,
             label: String::from_str(&Env::default(), ""),
             reference: String::from_str(&Env::default(), ""),
             cancelled: false,
@@ -1380,6 +1458,7 @@ proptest! {
             start_time,
             end_time,
             cliff_time,
+            created_at: 0,
             label: String::from_str(&Env::default(), ""),
             reference: String::from_str(&Env::default(), ""),
             cancelled: false,
@@ -1413,6 +1492,7 @@ proptest! {
             start_time,
             end_time,
             cliff_time,
+            created_at: 0,
             label: String::from_str(&Env::default(), ""),
             reference: String::from_str(&Env::default(), ""),
             cancelled: false,
@@ -1901,6 +1981,45 @@ fn test_transfer_recipient_mid_stream() {
 }
 
 #[test]
+fn test_transfer_recipient_before_start_preserves_full_future_balance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+    let new_recipient = account(&env);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 1000, 2000, 1000);
+    assert_eq!(client.claimable(&id), 0);
+    client.transfer_recipient(&id, &recipient, &new_recipient);
+    assert_eq!(client.get_stream(&id).unwrap().recipient, new_recipient);
+
+    advance_time(&env, 2000);
+    assert_eq!(client.withdraw(&id), 1000);
+    assert_eq!(token.balance(&new_recipient), 1000);
+    assert_eq!(token.balance(&recipient), 0);
+    assert_eq!(token.balance(&client.address), 0);
+}
+
+#[test]
+fn test_transfer_recipient_after_end_moves_unwithdrawn_balance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+    let new_recipient = account(&env);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 1001);
+    assert_eq!(client.claimable(&id), 1000);
+
+    client.transfer_recipient(&id, &recipient, &new_recipient);
+    assert_eq!(client.withdraw(&id), 1000);
+    assert_eq!(token.balance(&new_recipient), 1000);
+    assert_eq!(token.balance(&recipient), 0);
+    assert_eq!(token.balance(&client.address), 0);
+}
+
+#[test]
 fn test_transfer_recipient_moves_unclaimed_vested_balance() {
     let env = Env::default();
     env.mock_all_auths();
@@ -2004,6 +2123,170 @@ fn test_transfer_recipient_unknown_stream() {
 }
 
 // ---------------------------------------------------------------------------
+// Issue #525: recipient stream index
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_recipient_streams_index_tracks_create_transfer_and_close() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    let other = account(&env);
+    let bystander = account(&env);
+    token.mint(&sender, 3000);
+
+    let first = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let second = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let third = create(&env, &client, &sender, &other, &token.id, 1000, 0, 1000, 0);
+
+    // Creation order is kept for each recipient, and unknown recipients are empty.
+    assert_eq!(client.get_recipient_streams(&recipient), vec![&env, first, second]);
+    assert_eq!(client.get_recipient_streams(&other), vec![&env, third]);
+    assert_eq!(client.get_recipient_streams(&bystander), Vec::<u64>::new(&env));
+
+    // Moving an older stream to `other` keeps the combined list in creation order.
+    client.transfer_recipient(&first, &recipient, &other);
+    assert_eq!(client.get_recipient_streams(&recipient), vec![&env, second]);
+    assert_eq!(client.get_recipient_streams(&other), vec![&env, first, third]);
+
+    // Closing removes the stream from its recipient's index.
+    advance_time(&env, 1000);
+    assert_eq!(client.withdraw(&first), 1000);
+    assert_eq!(client.withdraw(&second), 1000);
+    assert_eq!(client.withdraw(&third), 1000);
+    client.close_stream(&third);
+    assert_eq!(client.get_recipient_streams(&other), vec![&env, first]);
+    client.close_stream(&first);
+    assert_eq!(client.get_recipient_streams(&other), Vec::<u64>::new(&env));
+    assert_eq!(client.get_recipient_streams(&recipient), vec![&env, second]);
+}
+
+#[test]
+fn test_create_streams_indexes_each_recipient() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, first_recipient, client) = setup(&env);
+    let second_recipient = account(&env);
+    token.mint(&sender, 300);
+
+    let entries = Vec::from_array(
+        &env,
+        [
+            entry(&first_recipient, 100, 0, 0, 1000),
+            entry(&second_recipient, 100, 1, 1, 1001),
+            entry(&first_recipient, 100, 2, 2, 1002),
+        ],
+    );
+    let ids = client.create_streams(&sender, &token.id, &entries);
+
+    assert_eq!(
+        client.get_recipient_streams(&first_recipient),
+        vec![&env, ids.get(0).unwrap(), ids.get(2).unwrap()]
+    );
+    assert_eq!(client.get_recipient_streams(&second_recipient), vec![&env, ids.get(1).unwrap()]);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #527: shorten_stream
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_shorten_stream_brings_end_forward_and_keeps_vested_claimable() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 300);
+    assert_eq!(client.claimable(&id), 300);
+
+    client.shorten_stream(&id, &500);
+    assert_eq!(
+        env.events().all().filter_by_contract(&client.address),
+        [StreamShortened { id, sender: sender.clone(), old_end_time: 1000, new_end_time: 500 }
+            .to_xdr(&env, &client.address)],
+    );
+
+    let stream = client.get_stream(&id).unwrap();
+    assert_eq!(stream.end_time, 500);
+    assert_eq!(stream.start_time, 0);
+    assert_eq!(stream.total_amount, 1000);
+    // The already vested 300 stays claimable, and the shorter schedule means
+    // 600 has vested at t=300.
+    assert_eq!(client.claimable(&id), 600);
+    assert_eq!(client.withdraw(&id), 600);
+    assert_eq!(token.balance(&recipient), 600);
+    assert_eq!(token.balance(&client.address), 400);
+}
+
+#[test]
+fn test_shorten_stream_rejects_end_before_cliff() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 400);
+    let before = client.get_stream(&id).unwrap();
+    let events_before = env.events().all();
+
+    assert_eq!(client.try_shorten_stream(&id, &399), Err(Ok(StreamError::InvalidCliff)));
+    // The end must also be strictly after the start time.
+    assert_eq!(client.try_shorten_stream(&id, &0), Err(Ok(StreamError::InvalidTimeRange)));
+
+    assert_eq!(client.get_stream(&id).unwrap(), before);
+    assert_eq!(env.events().all(), events_before);
+}
+
+#[test]
+fn test_shorten_stream_rejects_end_at_or_after_current_end() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let before = client.get_stream(&id).unwrap();
+    let events_before = env.events().all();
+
+    assert_eq!(client.try_shorten_stream(&id, &1000), Err(Ok(StreamError::InvalidTimeRange)));
+    assert_eq!(client.try_shorten_stream(&id, &1001), Err(Ok(StreamError::InvalidTimeRange)));
+
+    assert_eq!(client.get_stream(&id).unwrap(), before);
+    assert_eq!(env.events().all(), events_before);
+}
+
+#[test]
+fn test_shorten_stream_requires_sender_auth_and_rejects_cancelled() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+
+    // Only the recipient authorizes: the sender's `require_auth` must fail.
+    let args: Vec<Val> = Vec::from_array(&env, [id.into_val(&env), 500u64.into_val(&env)]);
+    env.mock_auths(&[MockAuth {
+        address: &recipient,
+        invoke: &MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "shorten_stream",
+            args,
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client.try_shorten_stream(&id, &500).is_err());
+    assert_eq!(client.get_stream(&id).unwrap().end_time, 1000);
+
+    env.mock_all_auths();
+    client.cancel(&id);
+    assert_eq!(client.try_shorten_stream(&id, &500), Err(Ok(StreamError::AlreadyCancelled)));
+    assert_eq!(client.try_shorten_stream(&99, &500), Err(Ok(StreamError::StreamNotFound)));
+}
+
+// ---------------------------------------------------------------------------
 // Issue #296: the `unvested` view
 // ---------------------------------------------------------------------------
 
@@ -2093,9 +2376,9 @@ fn test_set_metadata_updates_fields_and_emits_event() {
     client.set_metadata(&id, &sender, &label, &reference);
 
     // Checked first: the event log only holds the most recent invocation's
-    // events.
+    // events. The shared helper selects the event by its topic pair.
     assert_eq!(
-        env.events().all().filter_by_contract(&client.address),
+        events_with_topics(&env, &client.address, "stream", "metadata"),
         [StreamMetadataUpdated {
             id,
             sender: sender.clone(),
@@ -2393,6 +2676,152 @@ fn test_preview_withdraw_reports_paused_and_unknown_streams() {
     assert_eq!(client.try_preview_withdraw(&99), Err(Ok(StreamError::StreamNotFound)));
 }
 
+// ==================== Issue #528: created_at tests ====================
+
+#[test]
+fn test_create_stream_records_created_at_and_views_return_it() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 2000);
+
+    advance_time(&env, 250);
+    let id1 = create(&env, &client, &sender, &recipient, &token.id, 1000, 250, 1250, 250);
+    let id2 = create(&env, &client, &sender, &recipient, &token.id, 1000, 250, 1250, 250);
+
+    // The creation timestamp is the ledger timestamp at the create call.
+    assert_eq!(client.get_stream(&id1).unwrap().created_at, 250);
+    let both = client.get_streams(&Vec::from_array(&env, [id2, id1]));
+    assert_eq!(both.get(0).unwrap().unwrap().created_at, 250);
+    assert_eq!(both.get(1).unwrap().unwrap().created_at, 250);
+}
+
+#[test]
+fn test_created_at_survives_every_update() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 2000);
+
+    advance_time(&env, 100);
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 100, 1100, 100);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    // top_up extends the schedule but keeps the original creation time.
+    client.top_up(&id, &100);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    let label = String::from_str(&env, "Invoice");
+    let reference = String::from_str(&env, "INV-1");
+    client.set_metadata(&id, &sender, &label, &reference);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    let new_recipient = account(&env);
+    client.transfer_recipient(&id, &recipient, &new_recipient);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    // reduce_stream, pause, resume, withdraw and cancel all resave the struct.
+    advance_time(&env, 100);
+    client.reduce_stream(&id, &900);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    client.pause(&id);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+    advance_time(&env, 50);
+    client.resume(&id);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    advance_time(&env, 100);
+    client.withdraw(&id);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+
+    client.cancel(&id);
+    assert_eq!(client.get_stream(&id).unwrap().created_at, 100);
+}
+
+// ==================== Issue #529: preview_cancel tests ====================
+
+#[test]
+fn test_preview_cancel_matches_balances_after_cancel() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+    let admin = account(&env);
+    let treasury = account(&env);
+    client.initialize(&admin, &treasury, &0);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 300);
+
+    let preview = client.preview_cancel(&id);
+    assert_eq!(preview, CancelPreview { refunded: 700, claimable: 300, fee: 0, net: 300 });
+
+    let sender_before = token.balance(&sender);
+    client.cancel(&id);
+
+    // The preview matches what the real cancel leaves behind.
+    assert_eq!(token.balance(&sender) - sender_before, preview.refunded);
+    assert_eq!(client.claimable(&id), preview.claimable);
+    assert_eq!(client.withdraw(&id), preview.net);
+    assert_eq!(token.balance(&recipient), preview.net);
+}
+
+#[test]
+fn test_preview_cancel_with_fee_and_prior_withdrawal() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 10_000);
+    let admin = account(&env);
+    let treasury = account(&env);
+    client.initialize(&admin, &treasury, &250); // 2.5%
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 10_000, 0, 10_000, 0);
+    advance_time(&env, 1_000);
+    // Withdraw 1000 gross first so the remainder excludes the already-paid part.
+    assert_eq!(client.withdraw(&id), 975);
+    assert_eq!(token.balance(&treasury), 25);
+    advance_time(&env, 4_000);
+
+    let preview = client.preview_cancel(&id);
+    assert_eq!(preview, CancelPreview { refunded: 5_000, claimable: 4_000, fee: 100, net: 3_900 });
+
+    let sender_before = token.balance(&sender);
+    client.cancel(&id);
+    assert_eq!(token.balance(&sender) - sender_before, preview.refunded);
+    assert_eq!(client.claimable(&id), preview.claimable);
+    assert_eq!(client.withdraw(&id), preview.net);
+    assert_eq!(token.balance(&recipient), 975 + preview.net);
+    assert_eq!(token.balance(&treasury), 25 + preview.fee);
+}
+
+#[test]
+fn test_preview_cancel_handles_paused_cancelled_and_unknown_streams() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 1000);
+    let admin = account(&env);
+    let treasury = account(&env);
+    client.initialize(&admin, &treasury, &0);
+
+    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 300);
+    client.pause(&id);
+
+    // The remainder cannot be withdrawn while actively paused, matching the
+    // withdraw path.
+    assert_eq!(client.try_preview_cancel(&id), Err(Ok(StreamError::StreamPaused)));
+    assert_eq!(client.try_preview_cancel(&99), Err(Ok(StreamError::StreamNotFound)));
+
+    // Once cancelled, the preview reports a zero refund instead of erroring.
+    client.cancel(&id);
+    let cancelled = client.preview_cancel(&id);
+    assert_eq!(cancelled.refunded, 0);
+    assert_eq!(cancelled.claimable, client.claimable(&id));
+}
+
 // ==================== Issue #295: withdraw_to tests ====================
 
 #[test]
@@ -2508,18 +2937,103 @@ fn test_get_streams_bumps_persistent_ttl() {
         l.max_entry_ttl = 3_000_000;
     });
     let (token, sender, recipient, client) = setup(&env);
-    token.mint(&sender, 1000);
-    let id = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    token.mint(&sender, 2000);
+    let id1 = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let recipient2 = account(&env);
+    let id2 = create(&env, &client, &sender, &recipient2, &token.id, 1000, 0, 1000, 0);
 
-    // Move close to expiry.
+    // Move close to expiry; each record has only 9,999 ledgers remaining.
     env.ledger().with_mut(|l| l.sequence_number = 590_000);
-    let ids = Vec::from_array(&env, [id]);
+    let ttl_before = env.as_contract(&client.address, || {
+        (
+            env.storage().persistent().get_ttl(&DataKey::Stream(id1)),
+            env.storage().persistent().get_ttl(&DataKey::Stream(id2)),
+        )
+    });
+    assert_eq!(ttl_before, (9_999, 9_999));
+    let ids = Vec::from_array(&env, [id2, 9999, id1]);
     let res = client.get_streams(&ids);
-    assert!(res.get(0).unwrap().is_some());
+    assert_eq!(res.get(0).unwrap().map(|s| s.id), Some(id2));
+    assert_eq!(res.get(1).unwrap(), None);
+    assert_eq!(res.get(2).unwrap().map(|s| s.id), Some(id1));
+    let ttl_after = env.as_contract(&client.address, || {
+        (
+            env.storage().persistent().get_ttl(&DataKey::Stream(id1)),
+            env.storage().persistent().get_ttl(&DataKey::Stream(id2)),
+        )
+    });
+    assert!(ttl_after.0 > ttl_before.0 && ttl_after.1 > ttl_before.1);
+
+    // Missing-only reads do not create a persistent entry.
+    let missing = Vec::from_array(&env, [8888]);
+    assert_eq!(client.get_streams(&missing).get(0).unwrap(), None);
+    assert!(!env.as_contract(&client.address, || {
+        env.storage().persistent().has(&DataKey::Stream(8888))
+    }));
+
+    // An empty batch does not extend the instance TTL.
+    let instance_ttl_before =
+        env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    let empty: Vec<u64> = Vec::new(&env);
+    assert!(client.get_streams(&empty).is_empty());
+    let instance_ttl_after =
+        env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    assert_eq!(instance_ttl_after, instance_ttl_before);
 
     // Past the original expiry, entry is still alive because get_streams bumped its TTL.
     env.ledger().with_mut(|l| l.sequence_number = 650_000);
-    assert!(client.get_stream(&id).is_some());
+    assert!(client.get_stream(&id1).is_some());
+    assert!(client.get_stream(&id2).is_some());
+}
+
+// ==================== Issue #526: claimable_batch tests ====================
+
+#[test]
+fn test_claimable_batch_mixed_and_empty() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 3000);
+
+    let id1 = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let id2 = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 250);
+    let id3 = create(&env, &client, &sender, &recipient, &token.id, 1000, 250, 1250, 250);
+    advance_time(&env, 250);
+
+    // Empty vector returns an empty vector.
+    let empty_ids: Vec<u64> = Vec::new(&env);
+    assert_eq!(client.claimable_batch(&empty_ids).len(), 0);
+
+    // Mixed batch: known, missing, known in custom order.
+    let mixed_ids: Vec<u64> = Vec::from_array(&env, [id2, 9999, id1, id3, 8888]);
+    let results = client.claimable_batch(&mixed_ids);
+    assert_eq!(results.len(), 5);
+    assert_eq!(results.get(0).unwrap(), Some(500));
+    assert_eq!(results.get(1).unwrap(), None);
+    assert_eq!(results.get(2).unwrap(), Some(500));
+    assert_eq!(results.get(3).unwrap(), Some(250));
+    assert_eq!(results.get(4).unwrap(), None);
+}
+
+#[test]
+fn test_claimable_batch_paused_stream_returns_zero() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token, sender, recipient, client) = setup(&env);
+    token.mint(&sender, 2000);
+
+    let paused = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    let running = create(&env, &client, &sender, &recipient, &token.id, 1000, 0, 1000, 0);
+    advance_time(&env, 200);
+    client.pause(&paused);
+    advance_time(&env, 300);
+
+    let ids = Vec::from_array(&env, [paused, running, 404]);
+    let results = client.claimable_batch(&ids);
+    assert_eq!(results.get(0).unwrap(), Some(0));
+    assert_eq!(results.get(1).unwrap(), Some(500));
+    assert_eq!(results.get(2).unwrap(), None);
 }
 
 // ==================== Issue #298: close_stream tests ====================
@@ -2599,4 +3113,56 @@ fn test_close_stream_success_and_double_close() {
 
     // Double close returns StreamNotFound.
     assert_eq!(client.try_close_stream(&id), Err(Ok(StreamError::StreamNotFound)));
+}
+
+/// Documented numeric codes for every `StreamError` variant, in enum order.
+const STREAM_ERROR_TABLE: &[(u32, StreamError)] = &[
+    (1, StreamError::InvalidAmount),
+    (2, StreamError::InvalidTimeRange),
+    (3, StreamError::InvalidCliff),
+    (4, StreamError::StreamNotFound),
+    (5, StreamError::NothingToWithdraw),
+    (6, StreamError::Unauthorized),
+    (7, StreamError::InvalidFee),
+    (8, StreamError::AlreadyCancelled),
+    (9, StreamError::AlreadyInitialized),
+    (10, StreamError::TreasuryNotSet),
+    (11, StreamError::MetadataTooLong),
+    (12, StreamError::InvalidStartTime),
+    (13, StreamError::EmptyBatch),
+    (14, StreamError::BatchTooLarge),
+    (15, StreamError::BatchOverflow),
+    (16, StreamError::StreamPaused),
+    (17, StreamError::NotPaused),
+    (18, StreamError::StreamCompleted),
+    (19, StreamError::AmountOverflow),
+    (20, StreamError::ReductionBelowVested),
+    (21, StreamError::InvalidReduction),
+    (22, StreamError::SameRecipient),
+    (23, StreamError::PauseWindowExceeded),
+    (24, StreamError::InvalidStateTransition),
+];
+
+#[test]
+fn test_stream_error_codes_match_documented_table() {
+    for (code, variant) in STREAM_ERROR_TABLE {
+        assert_eq!(*variant as u32, *code, "{variant:?} changed its code");
+        assert_eq!(
+            soroban_sdk::Error::from(*variant),
+            soroban_sdk::Error::from_contract_error(*code)
+        );
+        assert_eq!(
+            StreamError::try_from(soroban_sdk::Error::from_contract_error(*code)),
+            Ok(*variant),
+            "code {code} no longer decodes to {variant:?}"
+        );
+    }
+
+    // Appending a variant without adding it to the table makes the next code
+    // decode successfully, which fails here.
+    let next = STREAM_ERROR_TABLE.iter().map(|(code, _)| *code).max().unwrap() + 1;
+    assert!(
+        StreamError::try_from(soroban_sdk::Error::from_contract_error(next)).is_err(),
+        "code {next} decodes: add the new variant to STREAM_ERROR_TABLE and the docs"
+    );
 }
