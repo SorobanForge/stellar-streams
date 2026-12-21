@@ -1100,6 +1100,34 @@ impl StreamContract {
         Ok(WithdrawPreview { gross: claimable, fee: split.fee, net: split.net })
     }
 
+    /// What a `cancel` call would refund and leave claimable right now.
+    ///
+    /// This mirrors `cancel` without mutating state. A paused stream reports
+    /// [`StreamError::StreamPaused`] because withdrawing the vested remainder is
+    /// blocked while paused. A cancelled stream reports a zero refund and the
+    /// currently claimable remainder. Unknown ids return
+    /// [`StreamError::StreamNotFound`].
+    pub fn preview_cancel(env: Env, stream_id: u64) -> Result<CancelPreview, StreamError> {
+        let stream: Stream = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Stream(stream_id))
+            .ok_or(StreamError::StreamNotFound)?;
+        let now = env.ledger().timestamp();
+        if is_actively_paused(&stream, now) {
+            return Err(StreamError::StreamPaused);
+        }
+        let vested = vested_amount(&stream, now);
+        let claimable = (vested - stream.withdrawn).max(0);
+        let refunded = if stream.cancelled { 0 } else { (stream.total_amount - vested).max(0) };
+        let split = if claimable == 0 {
+            WithdrawSplit { fee: 0, net: 0 }
+        } else {
+            withdraw_split(&env, claimable)?
+        };
+        Ok(CancelPreview { refunded, claimable, fee: split.fee, net: split.net })
+    }
+
     /// The stream ids held by `recipient`, in creation order (issue #525).
     ///
     /// New streams are appended as they are created, a transferred stream moves

@@ -27,7 +27,9 @@ export class UsageError extends Error {
 export function resolveNetwork(name: string): NetworkConfig {
   const config = KNOWN_NETWORKS[name as Network];
   if (!config) {
-    throw new UsageError(`Unknown network "${name}". Expected one of: ${NETWORK_NAMES.join(', ')}.`);
+    throw new UsageError(
+      `Unknown network "${name}". Expected one of: ${NETWORK_NAMES.join(', ')}.`,
+    );
   }
   return config;
 }

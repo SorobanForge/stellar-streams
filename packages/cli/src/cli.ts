@@ -7,7 +7,13 @@ import {
   type SimulationResult,
   type WriteResult,
 } from '@stellar-starter-kit/sdk';
-import { resolveContractId, resolveNetwork, resolveNetworkName, resolveSecretKey, UsageError } from './config.js';
+import {
+  resolveContractId,
+  resolveNetwork,
+  resolveNetworkName,
+  resolveSecretKey,
+  UsageError,
+} from './config.js';
 import { assertSchedule, jsonReplacer, parseAmount, parseTimestamp } from './format.js';
 
 const USAGE = `Usage: streams <command> [options]
@@ -206,15 +212,15 @@ function printWriteResult(
 }
 
 function requireOption(value: string | undefined, flag: string): string {
-  if (!value) throw new UsageError(`Missing required option ${flag}.`);
+  if (!value) throw new Error(`Missing required option ${flag}.`);
   return value;
 }
 
 function requireStreamId(args: string[]): string {
   const [streamId] = args;
-  if (!streamId) throw new UsageError('Missing stream id.');
+  if (!streamId) throw new Error('Missing stream id.');
   if (!/^\d+$/.test(streamId)) {
-    throw new UsageError(`Invalid stream id "${streamId}": expected a non-negative integer.`);
+    throw new Error(`Invalid stream id "${streamId}": expected a non-negative integer.`);
   }
   return streamId;
 }

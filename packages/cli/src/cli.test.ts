@@ -59,7 +59,10 @@ describe('streams network override', () => {
   it('exits with code 2 and a clear message for unknown networks', async () => {
     expect(await runCli(['show', '1', '--network', 'devnet', ...FLAGS])).toBe(2);
     expect(err.join('\n')).toContain('Unknown network "devnet"');
-    expect(err.join('\n')).toContain('local, testnet, mainnet');
+    expect(err.join('\n')).toContain('Expected one of:');
+    expect(err.join('\n')).toContain('local');
+    expect(err.join('\n')).toContain('testnet');
+    expect(err.join('\n')).toContain('mainnet');
     expect(sdk.cancels).toEqual([]);
   });
 });

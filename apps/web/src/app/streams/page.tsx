@@ -461,8 +461,24 @@ export function StreamsDashboard({
     reduceStream.status === 'pending';
 
   const [reviewAction, setReviewAction] = useState<
-    | { type: 'create'; recipient: string; amount: string; token: string; startTime: number; endTime: number; cliffTime: number; decimals: number }
-    | { type: 'withdraw'; streamId: string; recipient: string; amount: string; gross: string; fee: string }
+    | {
+        type: 'create';
+        recipient: string;
+        amount: string;
+        token: string;
+        startTime: number;
+        endTime: number;
+        cliffTime: number;
+        decimals: number;
+      }
+    | {
+        type: 'withdraw';
+        streamId: string;
+        recipient: string;
+        amount: string;
+        gross: string;
+        fee: string;
+      }
     | { type: 'cancel'; streamId: string; recipient: string; amount: string }
     | null
   >(null);
@@ -1417,7 +1433,13 @@ export function StreamsDashboard({
       <Modal
         open={reviewAction !== null}
         onOpenChange={(open) => {
-          if (!open && (createStream.status === 'pending' || withdrawStream.status === 'pending' || cancelStream.status === 'pending')) return;
+          if (
+            !open &&
+            (createStream.status === 'pending' ||
+              withdrawStream.status === 'pending' ||
+              cancelStream.status === 'pending')
+          )
+            return;
           if (!open) setReviewAction(null);
         }}
         title={
@@ -1496,7 +1518,9 @@ export function StreamsDashboard({
               )}
               <div className="flex items-start justify-between gap-4 px-4 py-3">
                 <dt className="text-muted-foreground">Network fee</dt>
-                <dd className="text-foreground text-right text-xs">Estimated in wallet before signing</dd>
+                <dd className="text-foreground text-right text-xs">
+                  Estimated in wallet before signing
+                </dd>
               </div>
             </dl>
             <div className="flex flex-wrap justify-end gap-3">
@@ -1504,14 +1528,22 @@ export function StreamsDashboard({
                 type="button"
                 variant="secondary"
                 onClick={() => setReviewAction(null)}
-                disabled={createStream.status === 'pending' || withdrawStream.status === 'pending' || cancelStream.status === 'pending'}
+                disabled={
+                  createStream.status === 'pending' ||
+                  withdrawStream.status === 'pending' ||
+                  cancelStream.status === 'pending'
+                }
               >
                 Cancel
               </Button>
               <Button
                 type="button"
                 onClick={() => void confirmReviewAction()}
-                loading={createStream.status === 'pending' || withdrawStream.status === 'pending' || cancelStream.status === 'pending'}
+                loading={
+                  createStream.status === 'pending' ||
+                  withdrawStream.status === 'pending' ||
+                  cancelStream.status === 'pending'
+                }
               >
                 Send to wallet
               </Button>
