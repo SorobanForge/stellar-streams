@@ -27,4 +27,5 @@ Welcome to the Stellar Streams protocol documentation. Use this index to navigat
 - **Utils (`packages/utils`)**: Stroop/token formatting, BigInt math, and vesting curve chart generator (`vestingCurve`).
 - **Contracts (`packages/contracts`)**: Pre-generated TypeScript contract client bindings for `stream`, `splits`, and `escrow`.
 - **Wallets (`packages/wallets`)**: Multi-wallet connector integration supporting Freighter, Albedo, Rabet, and Hana.
+- **Testing (`packages/testing`)**: In-memory Soroban RPC transport, failure injection hooks, fixtures, and test client harness ([Testing Harness API](testing-harness.md)).
 - **Web App (`apps/web`)**: Next.js 15 dashboard for stream creation, management, and escrow operations.
