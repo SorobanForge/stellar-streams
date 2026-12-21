@@ -11,6 +11,8 @@ import { AlbedoAdapter } from './albedo';
 import { RabetAdapter } from './rabe';
 import { HanaAdapter } from './hana';
 import { LedgerAdapter } from './ledger';
+import { XBullAdapter } from './xbull';
+import { WalletConnectAdapter } from './walletconnect';
 import { WatchAdapter } from './watch';
 
 describe('WalletAdapter interface', () => {
@@ -21,6 +23,8 @@ describe('WalletAdapter interface', () => {
     new RabetAdapter(),
     new HanaAdapter(),
     new LedgerAdapter(),
+    new XBullAdapter(),
+    new WalletConnectAdapter(),
   ];
 
   it('exposes passphrase constants', () => {
@@ -50,7 +54,7 @@ describe('WalletAdapter interface', () => {
     const supporting = adapters
       .filter((adapter) => typeof adapter.disconnect === 'function')
       .map((adapter) => adapter.id);
-    expect(supporting).toEqual(['rabe', 'ledger']);
+    expect(supporting).toEqual(['rabe', 'ledger', 'walletconnect']);
   });
 
   it('exposes signAuthEntry only on adapters whose wallet API supports it', () => {
@@ -60,7 +64,7 @@ describe('WalletAdapter interface', () => {
           typeof adapter.signAuthEntry === 'function' && !(adapter instanceof WatchAdapter),
       )
       .map((adapter) => adapter.id);
-    expect(supporting).toEqual(['freighter']);
+    expect(supporting).toEqual(['freighter', 'walletconnect']);
   });
 });
 
