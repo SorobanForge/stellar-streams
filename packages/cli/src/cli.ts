@@ -7,7 +7,6 @@ import {
   type SimulationResult,
   type WriteResult,
 } from '@stellar-starter-kit/sdk';
-import { asContractId } from '@stellar-starter-kit/types';
 import { resolveContractId, resolveNetwork, resolveSecretKey } from './config.js';
 import { assertSchedule, jsonReplacer, parseAmount, parseTimestamp } from './format.js';
 const USAGE = `Usage: streams <command> [options]
@@ -109,7 +108,7 @@ async function create(values: CliValues): Promise<number> {
     {
       sender: keypair.publicKey(),
       recipient,
-      token: asContractId(values.token ?? assetContractId('native', networkPassphrase)),
+      token: resolveContractId(values.token ?? assetContractId('native', networkPassphrase)),
       amount: parseAmount(requireOption(values.amount, '--amount')),
       startTime,
       endTime,
