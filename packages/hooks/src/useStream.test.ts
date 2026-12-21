@@ -31,6 +31,8 @@ function makeStream(id: string, totalAmount = '100'): Stream {
     cancelled: false,
     label: '',
     reference: '',
+    pausedAt: null,
+    totalPaused: 0,
   };
 }
 
