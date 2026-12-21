@@ -32,7 +32,8 @@ function validParams(overrides: Partial<CreateStreamParams> = {}): CreateStreamP
 function createStreamArgs(rpc: ReturnType<typeof mockRpc>): xdr.ScVal[] {
   const [tx] = rpc.prepareTransaction.mock.calls[0]!;
   const op = (tx as unknown as { operations: Array<{ func: xdr.HostFunction }> }).operations[0]!;
-  if (op.func.type !== 'hostFunctionTypeInvokeContract') throw new Error('unexpected host function');
+  if (op.func.type !== 'hostFunctionTypeInvokeContract')
+    throw new Error('unexpected host function');
   return op.func.invokeContract.args;
 }
 

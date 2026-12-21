@@ -4,6 +4,7 @@ import React from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import type { Escrow } from '@stellar-starter-kit/types';
 import CopyButton from './CopyButton';
+import EscrowDeadlineCountdown from './EscrowDeadlineCountdown';
 
 interface EscrowLookupResultProps {
   result: Escrow | null;
@@ -84,6 +85,9 @@ export default function EscrowLookupResult({ result, onOpenManage }: EscrowLooku
               <div className="text-foreground/80 mt-1">
                 {new Date(Number(result.deadline) * 1000).toLocaleString()}
               </div>
+              {result.status === 'funded' && (
+                <EscrowDeadlineCountdown deadlineSeconds={Number(result.deadline)} />
+              )}
             </div>
           </div>
 

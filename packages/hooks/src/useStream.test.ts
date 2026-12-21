@@ -25,11 +25,14 @@ function makeStream(id: string, totalAmount = '100'): Stream {
     totalAmount,
     withdrawn: '0',
     startTime: 0,
-    endTime: 1_000,
+    // Still streaming: a stream past its end is final and is no longer polled.
+    endTime: 4_102_444_800,
     cliffTime: 0,
     cancelled: false,
     label: '',
     reference: '',
+    pausedAt: null,
+    totalPaused: 0,
   };
 }
 

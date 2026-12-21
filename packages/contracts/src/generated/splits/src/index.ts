@@ -92,6 +92,15 @@ export interface Client {
   distribute: ({split_id, from, token, amount}: {split_id: u64, from: string, token: string, amount: i128}, options?: MethodOptions) => Promise<AssembledTransaction<Result<void>>>
 
   /**
+   * Construct and simulate a get_splits transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Fetch several splits by id, preserving the order of `ids`.
+   * 
+   * Unknown ids return `None`. Each found split has its persistent TTL renewed;
+   * the instance TTL is left unchanged.
+   */
+  get_splits: ({ids}: {ids: Array<u64>}, options?: MethodOptions) => Promise<AssembledTransaction<Array<Option<Split>>>>
+
+  /**
    * Construct and simulate a create_split transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    * Create a new split. `shares[i]` is the weight of `recipients[i]`.
    */
@@ -121,6 +130,17 @@ export interface Client {
    * The final recipient gets the remainder, matching `distribute` exactly.
    */
   recipient_share: ({split_id, index, amount}: {split_id: u64, index: u32, amount: i128}, options?: MethodOptions) => Promise<AssembledTransaction<Result<i128>>>
+
+  /**
+   * Construct and simulate a get_recipient_shares transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Return the configured share weights of `split_id`, in recipient order.
+   * 
+   * Unlike [`SplitsContract::recipient_share`], which previews a payout
+   * amount, this view exposes the stored weights that line up with
+   * `recipients` in [`SplitsContract::get_split`]. An unknown split returns
+   * `None`.
+   */
+  get_recipient_shares: ({split_id}: {split_id: u64}, options?: MethodOptions) => Promise<AssembledTransaction<Option<Array<u32>>>>
 
   /**
    * Construct and simulate a preview_distribution transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
@@ -160,10 +180,12 @@ export class Client extends ContractClient {
         "AAAAAAAAAEpUaGUgY29udHJhY3QgaW50ZXJmYWNlIHZlcnNpb24sIHNoYXJlZCBieSBldmVyeSBjb250cmFjdCBpbiB0aGUKd29ya3NwYWNlLgAAAAAAB3ZlcnNpb24AAAAAAAAAAAEAAAAE",
         "AAAAAAAAABRGZXRjaCBhIHNwbGl0IGJ5IGlkLgAAAAlnZXRfc3BsaXQAAAAAAAABAAAAAAAAAAhzcGxpdF9pZAAAAAYAAAABAAAD6AAAB9AAAAAFU3BsaXQAAAA=",
         "AAAAAAAAAMZUcmFuc2ZlciBgYW1vdW50YCBvZiBgdG9rZW5gIGZyb20gYGZyb21gIGFuZCBkaXN0cmlidXRlIGl0IGFjcm9zcyB0aGUKc3BsaXQncyByZWNpcGllbnRzIGluIHByb3BvcnRpb24gdG8gdGhlaXIgc2hhcmVzLiBBbnkgcm91bmRpbmcgZHVzdCBpcwphc3NpZ25lZCB0byB0aGUgZmluYWwgcmVjaXBpZW50IHNvIG5vIGZ1bmRzIGFyZSBzdHJhbmRlZC4AAAAAAApkaXN0cmlidXRlAAAAAAAEAAAAAAAAAAhzcGxpdF9pZAAAAAYAAAAAAAAABGZyb20AAAATAAAAAAAAAAV0b2tlbgAAAAAAABMAAAAAAAAABmFtb3VudAAAAAAACwAAAAEAAAPpAAAAAgAAB9AAAAAKU3BsaXRFcnJvcgAA",
+        "AAAAAAAAAKtGZXRjaCBzZXZlcmFsIHNwbGl0cyBieSBpZCwgcHJlc2VydmluZyB0aGUgb3JkZXIgb2YgYGlkc2AuCgpVbmtub3duIGlkcyByZXR1cm4gYE5vbmVgLiBFYWNoIGZvdW5kIHNwbGl0IGhhcyBpdHMgcGVyc2lzdGVudCBUVEwgcmVuZXdlZDsKdGhlIGluc3RhbmNlIFRUTCBpcyBsZWZ0IHVuY2hhbmdlZC4AAAAACmdldF9zcGxpdHMAAAAAAAEAAAAAAAAAA2lkcwAAAAPqAAAABgAAAAEAAAPqAAAD6AAAB9AAAAAFU3BsaXQAAAA=",
         "AAAAAAAAAEFDcmVhdGUgYSBuZXcgc3BsaXQuIGBzaGFyZXNbaV1gIGlzIHRoZSB3ZWlnaHQgb2YgYHJlY2lwaWVudHNbaV1gLgAAAAAAAAxjcmVhdGVfc3BsaXQAAAADAAAAAAAAAAdjcmVhdG9yAAAAABMAAAAAAAAACnJlY2lwaWVudHMAAAAAA+oAAAATAAAAAAAAAAZzaGFyZXMAAAAAA+oAAAAEAAAAAQAAA+kAAAAGAAAH0AAAAApTcGxpdEVycm9yAAA=",
         "AAAAAAAAAC9UaGUgaWQgdGhhdCB3aWxsIGJlIGFzc2lnbmVkIHRvIHRoZSBuZXh0IHNwbGl0LgAAAAANbmV4dF9zcGxpdF9pZAAAAAAAAAAAAAABAAAABg==",
         "AAAAAAAAAaVSZXBsYWNlIGEgc3BsaXQncyByZWNpcGllbnRzIGFuZCBzaGFyZXMgYmVmb3JlIGl0IGhhcyBiZWVuIGRpc3RyaWJ1dGVkLgoKT25seSB0aGUgY3JlYXRvciBtYXkgY2FsbCB0aGlzLCBhbmQgb25seSB3aGlsZSBubyBkaXN0cmlidXRpb24gaGFzCmhhcHBlbmVkIHlldDogb25jZSBmdW5kcyBoYXZlIGJlZW4gcGFpZCBvdXQgdGhlIGNvbmZpZ3VyYXRpb24gaXMgZnJvemVuLApzbyBhIGxhdGVyIGNoYW5nZSBjYW4gbmV2ZXIgcmV3cml0ZSBoaXN0b3J5LiBUaGUgdmVjdG9ycyBhcmUgdmFsaWRhdGVkCmV4YWN0bHkgbGlrZSBbYFNwbGl0c0NvbnRyYWN0OjpjcmVhdGVfc3BsaXRgXSdzIChub24tZW1wdHksIHNhbWUgbGVuZ3RoLApwb3NpdGl2ZSBzaGFyZXMsIG5vIGR1cGxpY2F0ZSByZWNpcGllbnQsIG5vIHNoYXJlLXN1bSBvdmVyZmxvdykuAAAAAAAADXVwZGF0ZV9zaGFyZXMAAAAAAAAEAAAAAAAAAAhzcGxpdF9pZAAAAAYAAAAAAAAAB2NyZWF0b3IAAAAAEwAAAAAAAAAKcmVjaXBpZW50cwAAAAAD6gAAABMAAAAAAAAABnNoYXJlcwAAAAAD6gAAAAQAAAABAAAD6QAAAAIAAAfQAAAAClNwbGl0RXJyb3IAAA==",
         "AAAAAAAAAJNSZXR1cm4gdGhlIGFtb3VudCBhIHJlY2lwaWVudCB3b3VsZCByZWNlaXZlIGZvciBhIGh5cG90aGV0aWNhbCBkaXN0cmlidXRpb24uClRoZSBmaW5hbCByZWNpcGllbnQgZ2V0cyB0aGUgcmVtYWluZGVyLCBtYXRjaGluZyBgZGlzdHJpYnV0ZWAgZXhhY3RseS4AAAAAD3JlY2lwaWVudF9zaGFyZQAAAAADAAAAAAAAAAhzcGxpdF9pZAAAAAYAAAAAAAAABWluZGV4AAAAAAAABAAAAAAAAAAGYW1vdW50AAAAAAALAAAAAQAAA+kAAAALAAAH0AAAAApTcGxpdEVycm9yAAA=",
+        "AAAAAAAAARpSZXR1cm4gdGhlIGNvbmZpZ3VyZWQgc2hhcmUgd2VpZ2h0cyBvZiBgc3BsaXRfaWRgLCBpbiByZWNpcGllbnQgb3JkZXIuCgpVbmxpa2UgW2BTcGxpdHNDb250cmFjdDo6cmVjaXBpZW50X3NoYXJlYF0sIHdoaWNoIHByZXZpZXdzIGEgcGF5b3V0CmFtb3VudCwgdGhpcyB2aWV3IGV4cG9zZXMgdGhlIHN0b3JlZCB3ZWlnaHRzIHRoYXQgbGluZSB1cCB3aXRoCmByZWNpcGllbnRzYCBpbiBbYFNwbGl0c0NvbnRyYWN0OjpnZXRfc3BsaXRgXS4gQW4gdW5rbm93biBzcGxpdCByZXR1cm5zCmBOb25lYC4AAAAAABRnZXRfcmVjaXBpZW50X3NoYXJlcwAAAAEAAAAAAAAACHNwbGl0X2lkAAAABgAAAAEAAAPoAAAD6gAAAAQ=",
         "AAAAAAAAAXlSZXR1cm4gdGhlIGFtb3VudCBldmVyeSByZWNpcGllbnQgd291bGQgcmVjZWl2ZSBmb3IgYSBoeXBvdGhldGljYWwKZGlzdHJpYnV0aW9uLCBpbiB0aGUgc2FtZSBvcmRlciBhcyBgcmVjaXBpZW50c2AuCgpUaGUgYWxsb2NhdGlvbiBpcyBjb21wdXRlZCBieSB0aGUgc2FtZSBydWxlIGBkaXN0cmlidXRlYCB1c2VzIOKAlCBpbnRlZ2VyCnNoYXJlcyBwbHVzIHRoZSByb3VuZGluZyBkdXN0IGFzc2lnbmVkIHRvIHRoZSBmaW5hbCByZWNpcGllbnQg4oCUIHNvIHRoZQpyZXR1cm5lZCB2ZWN0b3Igc3VtcyB0byBleGFjdGx5IGBhbW91bnRgIGFuZCBtYXRjaGVzIHRoZSB0cmFuc2ZlcnMgYSByZWFsCmRpc3RyaWJ1dGlvbiBvZiB0aGF0IGFtb3VudCB3b3VsZCBtYWtlLgAAAAAAABRwcmV2aWV3X2Rpc3RyaWJ1dGlvbgAAAAIAAAAAAAAACHNwbGl0X2lkAAAABgAAAAAAAAAGYW1vdW50AAAAAAALAAAAAQAAA+kAAAPqAAAACwAAB9AAAAAKU3BsaXRFcnJvcgAA" ]),
       options
     )
@@ -172,10 +194,12 @@ export class Client extends ContractClient {
     version: this.txFromJSON<u32>,
         get_split: this.txFromJSON<Option<Split>>,
         distribute: this.txFromJSON<Result<void>>,
+        get_splits: this.txFromJSON<Array<Option<Split>>>,
         create_split: this.txFromJSON<Result<u64>>,
         next_split_id: this.txFromJSON<u64>,
         update_shares: this.txFromJSON<Result<void>>,
         recipient_share: this.txFromJSON<Result<i128>>,
+        get_recipient_shares: this.txFromJSON<Option<Array<u32>>>,
         preview_distribution: this.txFromJSON<Result<Array<i128>>>
   }
 }

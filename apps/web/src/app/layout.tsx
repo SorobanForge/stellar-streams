@@ -27,6 +27,9 @@ export default function RootLayout({
       </head>
       <body className="antialiased">
         <ThemeProvider>
+          {/* WalletProvider must stay in the root layout, above the routed
+              children: moving it into a page/layout below the router outlet
+              remounts it on navigation and resets the wallet session. */}
           <WalletProvider>
             <ToastProvider>{children}</ToastProvider>
           </WalletProvider>
