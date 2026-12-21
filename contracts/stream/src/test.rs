@@ -7,7 +7,7 @@ use soroban_sdk::{
         storage::{Instance as _, Persistent as _},
         Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
     },
-    Env, Event, IntoVal, String, Val, Vec,
+    vec, Env, Event, IntoVal, String, Val, Vec,
 };
 
 #[path = "../../test-support/test_support.rs"]
