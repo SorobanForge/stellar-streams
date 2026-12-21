@@ -31,7 +31,10 @@ export class HanaAdapter implements WalletAdapter {
   }
 
   async isAvailable(): Promise<boolean> {
-    return typeof (window as Window & { hanaWallet?: unknown }).hanaWallet !== 'undefined';
+    return (
+      typeof window !== 'undefined' &&
+      typeof (window as Window & { hanaWallet?: unknown }).hanaWallet !== 'undefined'
+    );
   }
 
   /** Sends an extension request, mapping a locked wallet onto a typed error. */
