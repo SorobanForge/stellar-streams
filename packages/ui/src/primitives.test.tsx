@@ -7,6 +7,7 @@ import {
   Button,
   Card,
   Modal,
+  FormField,
   Input,
   NumberInput,
   ProgressBar,
@@ -57,6 +58,76 @@ describe('Input', () => {
     expect(screen.getByText('Must be a valid address.').textContent).toBe(
       'Must be a valid address.',
     );
+  });
+});
+
+describe('FormField', () => {
+  it('associates the label and wires hint and error descriptions to the input', () => {
+    render(
+      <FormField
+        label="Recipient"
+        id="recipient"
+        hint="Starts with G."
+        error="Enter a valid address."
+      >
+        {(props) => <Input {...props} />}
+      </FormField>,
+    );
+
+    const input = screen.getByLabelText('Recipient');
+    expect(input.id).toBe('recipient');
+    expect(input.getAttribute('aria-describedby')).toBe('recipient-hint recipient-error');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText('Starts with G.').id).toBe('recipient-hint');
+
+    const alert = screen.getByRole('alert');
+    expect(alert.id).toBe('recipient-error');
+    expect(alert.textContent).toBe('Enter a valid address.');
+  });
+
+  it('works with Select through the render prop', () => {
+    render(
+      <FormField label="Network" id="network" hint="Choose a network." error="Required.">
+        {(props) => <Select {...props} options={[{ value: 'testnet', label: 'Testnet' }]} />}
+      </FormField>,
+    );
+
+    const select = screen.getByRole('combobox', { name: 'Network' });
+    expect(select.id).toBe('network');
+    expect(select.getAttribute('aria-describedby')).toBe('network-hint network-error');
+    expect(select.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('works with a custom child through the render prop', () => {
+    render(
+      <FormField label="Memo" id="memo" hint="Optional" error="Too long.">
+        {(props) => <textarea {...props} />}
+      </FormField>,
+    );
+
+    const field = screen.getByLabelText('Memo');
+    expect(field.tagName).toBe('TEXTAREA');
+    expect(field.id).toBe('memo');
+    expect(field.getAttribute('aria-describedby')).toBe('memo-hint memo-error');
+  });
+
+  it('announces the error when it appears', () => {
+    const { rerender } = render(
+      <FormField label="Amount" id="amount">
+        <Input />
+      </FormField>,
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    rerender(
+      <FormField label="Amount" id="amount" error="Amount is required.">
+        <Input />
+      </FormField>,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe('Amount is required.');
+    expect(screen.getByLabelText('Amount').getAttribute('aria-describedby')).toBe('amount-error');
   });
 });
 
@@ -289,6 +360,98 @@ describe('Modal', () => {
 
     fireEvent.keyDown(firstAction, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+});
+
+describe('Modal focus trap', () => {
+  function Harness({ children }: { children: React.ReactNode }) {
+    const [open, setOpen] = React.useState(false);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open dialog
+        </button>
+        <Modal open={open} onOpenChange={setOpen} title="Focus trap">
+          {children}
+        </Modal>
+      </>
+    );
+  }
+
+  function openModal() {
+    const trigger = screen.getByRole('button', { name: 'Open dialog' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    return trigger;
+  }
+
+  it('wraps Tab from the last element back to the first', () => {
+    render(
+      <Harness>
+        <button type="button">One</button>
+        <input aria-label="Two" />
+        <button type="button">Three</button>
+      </Harness>,
+    );
+    openModal();
+
+    const first = screen.getByRole('button', { name: 'One' });
+    const last = screen.getByRole('button', { name: 'Three' });
+    expect(document.activeElement).toBe(first);
+
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('pulls focus back inside when something outside receives it', () => {
+    render(
+      <Harness>
+        <button type="button">Inside</button>
+      </Harness>,
+    );
+    const trigger = openModal();
+
+    trigger.focus();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Inside' }));
+  });
+
+  it('closes on Escape and restores focus to the trigger', () => {
+    render(
+      <Harness>
+        <button type="button">Confirm</button>
+        <button type="button">Cancel</button>
+      </Harness>,
+    );
+    const trigger = openModal();
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('keeps focus on the only focusable element in either Tab direction', () => {
+    render(
+      <Harness>
+        <p>Nothing else here is focusable.</p>
+        <button type="button">Only action</button>
+      </Harness>,
+    );
+    const trigger = openModal();
+
+    const only = screen.getByRole('button', { name: 'Only action' });
+    expect(document.activeElement).toBe(only);
+
+    fireEvent.keyDown(only, { key: 'Tab' });
+    expect(document.activeElement).toBe(only);
+    fireEvent.keyDown(only, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(only);
+
+    fireEvent.keyDown(only, { key: 'Escape' });
     expect(document.activeElement).toBe(trigger);
   });
 });

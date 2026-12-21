@@ -161,13 +161,26 @@ Helper functions to work with known networks:
 ```typescript
 import {
   KNOWN_NETWORKS,
+  UnknownNetworkError,
+  passphraseFor,
   getNetworkByPassphrase,
   getNetworkByRpcUrl,
   getNetworkByHorizonUrl,
   isPassphraseForNetwork,
   isRpcUrlForNetwork,
   isHorizonUrlForNetwork,
+  type Network,
 } from '@stellar-starter-kit/config';
+
+// Get the canonical passphrase for a network
+const passphrase = passphraseFor('testnet'); // 'Test SDF Network ; September 2015'
+
+// An unsupported name throws a typed error
+try {
+  passphraseFor(process.argv[2] as Network);
+} catch (error) {
+  if (error instanceof UnknownNetworkError) console.error(error.network, error.message);
+}
 
 // Get network from a known value
 const network = getNetworkByPassphrase('Test SDF Network ; September 2015'); // 'testnet'
