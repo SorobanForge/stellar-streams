@@ -23,6 +23,8 @@ function stream(id: string, overrides: Partial<Stream> = {}): Stream {
     label: '',
     reference: '',
     cancelled: false,
+    pausedAt: null,
+    totalPaused: 0,
     ...overrides,
   };
 }
