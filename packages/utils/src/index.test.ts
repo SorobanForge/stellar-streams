@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   formatAddress,
+  formatLocaleNumber,
   formatStroopsToXlm,
+  getNumberFormatter,
   parseXlmToStroops,
   mulDiv,
   formatDuration,
@@ -98,6 +100,66 @@ describe('formatAddress', () => {
 
   it('returns short values unchanged', () => {
     expect(formatAddress('GD3W')).toBe('GD3W');
+  });
+});
+
+describe('getNumberFormatter & formatLocaleNumber', () => {
+  it('reuses one Intl.NumberFormat instance for repeated calls with the same locale and options', () => {
+    const first = getNumberFormatter('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    });
+    const second = getNumberFormatter('en-US', {
+      maximumFractionDigits: 4,
+      minimumFractionDigits: 2,
+    });
+    const otherLocale = getNumberFormatter('de-DE', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    });
+    const otherOptions = getNumberFormatter('en-US', { maximumFractionDigits: 2 });
+
+    expect(first).toBe(second);
+    expect(first).not.toBe(otherLocale);
+    expect(first).not.toBe(otherOptions);
+    expect(getNumberFormatter('en-US')).toBe(getNumberFormatter('en-US', {}));
+    expect(getNumberFormatter(['en-US', 'en-GB'])).toBe(getNumberFormatter(['en-US', 'en-GB']));
+  });
+
+  it('produces byte-identical output to new Intl.NumberFormat across locales and options', () => {
+    const cases: Array<{
+      value: number | bigint;
+      locale?: string | readonly string[];
+      options?: Intl.NumberFormatOptions;
+    }> = [
+      { value: 1234567.89, locale: 'en-US' },
+      { value: 1234567.89, locale: 'de-DE' },
+      { value: 1234567.89, locale: 'fr-FR' },
+      { value: 1234567.89, locale: 'ja-JP' },
+      {
+        value: 42.5,
+        locale: 'en-US',
+        options: { minimumFractionDigits: 2, maximumFractionDigits: 4 },
+      },
+      {
+        value: 9_007_199_254_740_993n,
+        locale: 'en-US',
+        options: { useGrouping: true },
+      },
+      {
+        value: -1000.25,
+        locale: ['en-GB', 'en-US'],
+        options: { style: 'currency', currency: 'USD' },
+      },
+    ];
+
+    for (const { value, locale, options } of cases) {
+      const expected = new Intl.NumberFormat(
+        locale === undefined ? undefined : typeof locale === 'string' ? locale : [...locale],
+        options,
+      ).format(value);
+      expect(formatLocaleNumber(value, locale, options)).toBe(expected);
+    }
   });
 });
 
