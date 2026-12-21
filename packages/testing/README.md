@@ -1,8 +1,9 @@
 # @stellar-starter-kit/testing
 
 Test-only helpers for code that talks to the Stellar Streams protocol — an
-in-memory Soroban RPC transport, fixtures for `Stream` / `Escrow` / `Split`
-values, and a harness that wires an SDK client to the fake transport.
+in-memory Soroban RPC transport, a fake Horizon server, fixtures for
+`Stream` / `Escrow` / `Split` values, and a harness that wires an SDK client
+to the fake transport.
 
 This package is `private`, is not a dependency of `apps/web`, and is never
 imported by shipped code, so it is never bundled into the app.
@@ -10,7 +11,8 @@ imported by shipped code, so it is never bundled into the app.
 ## What you get
 
 - `createFakeTransport(options?)` — replaces `SorobanRpc.Server`'s five RPC methods with
-  canned, in-memory answers.
+  canned, in-memory answers, plus `respondWith`, `failWithTimeout`, `failSimulation`, `reset`, and
+  `restore`.
 - `createTestClient(factory, options?)` — builds clients with test-safe defaults on one shared
   transport, and returns `{ client, transport, withClient, restore }`.
 - `streamFixture` / `escrowFixture` / `splitFixture` — domain values with every field set, plus
@@ -25,6 +27,10 @@ imported by shipped code, so it is never bundled into the app.
 - `CONTRACT_ID` / `TOKEN_ID` / `PUBLIC_KEY` / `RECIPIENT` / `ARBITER` — stable contract ids and
   fixed-per-run keypairs.
 - `NETWORK_PASSPHRASE` — the testnet passphrase the fakes pretend to use.
+- `createFakeHorizon(options?)` — a `fetch`-shaped stand-in for Horizon that serves the account
+  detail, `operations` and `payments` routes with cursor/limit/order paging.
+- `horizonAccount` / `horizonPayment` — record builders for an account detail response and a
+  `payment` operation, both overridable field by field.
 
 `createFakeTransport` answers with these defaults, all overridable through its
 options: `getAccount` → sequence `100`, `simulateTransaction` → success with a
@@ -78,8 +84,67 @@ const harness = createTestClient((config) => new StreamsClient(config));
 const fast = harness.withClient({ pollIntervalMs: 1, pollTimeoutMs: 50 });
 ```
 
-Call `harness.restore()` (or `vi.restoreAllMocks()` in `afterEach`) when the
+Call `transport.reset()` between tests to clear recorded calls and restore healthy defaults after
+failure injection, and call `harness.restore()` (or `vi.restoreAllMocks()` in `afterEach`) when the
 test file is done so the real `SorobanRpc.Server` methods come back.
+
+## Example: fake Horizon server
+
+Code that reads Horizon over `fetch` — the activity page's `fetchActivityPage`
+is the consumer this exists for — can run against `createFakeHorizon`. Seed
+accounts with their history in ascending ledger order (oldest first; the fake
+reverses for `order=desc`):
+
+```ts
+import { describe, expect, it } from 'vitest';
+import {
+  createFakeHorizon,
+  horizonPayment,
+  PUBLIC_KEY,
+  RECIPIENT,
+} from '@stellar-starter-kit/testing';
+import { fetchActivityPage } from '../lib/horizon-activity';
+
+describe('fetchActivityPage', () => {
+  it('renders the newest payments first', async () => {
+    const horizon = createFakeHorizon({
+      accounts: {
+        [PUBLIC_KEY]: {
+          operations: [
+            horizonPayment({ id: '1', to: PUBLIC_KEY }),
+            horizonPayment({ id: '2', from: PUBLIC_KEY, to: RECIPIENT }),
+          ],
+        },
+      },
+    });
+
+    const page = await fetchActivityPage({
+      horizonUrl: 'https://horizon.invalid', // the fake routes by path, any base URL works
+      address: PUBLIC_KEY,
+      fetchImpl: horizon.fetch,
+    });
+
+    expect(page.entries.map((entry) => entry.id)).toEqual(['2', '1']);
+    expect(page.nextCursor).toBeNull();
+  });
+});
+```
+
+`addAccount` seeds more accounts mid-test, `horizon.calls()` / `horizon.urls()`
+inspect the traffic, and `horizon.reset()` clears the log without touching the
+seeded state. An account added with no `operations` answers with an empty page;
+an account that was never added answers with a Horizon-shaped 404.
+
+For code that reads the global `fetch` instead of taking an injectable one,
+`horizon.install()` stubs `globalThis.fetch` and `horizon.restore()` puts it
+back:
+
+```ts
+const horizon = createFakeHorizon({ accounts: { [PUBLIC_KEY]: {} } });
+horizon.install();
+// ... run the code under test ...
+horizon.restore(); // or vi.unstubAllGlobals() in afterEach
+```
 
 ## Design notes
 
