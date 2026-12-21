@@ -668,11 +668,7 @@ export class TokenMetadataError extends Error {
   }
 }
 
-function toTokenMetadata(
-  tokenId: string,
-  rawDecimals: unknown,
-  rawSymbol: unknown,
-): TokenMetadata {
+function toTokenMetadata(tokenId: string, rawDecimals: unknown, rawSymbol: unknown): TokenMetadata {
   if (
     typeof rawDecimals !== 'number' ||
     !Number.isInteger(rawDecimals) ||

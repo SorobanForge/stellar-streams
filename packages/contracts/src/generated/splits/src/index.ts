@@ -92,6 +92,15 @@ export interface Client {
   distribute: ({split_id, from, token, amount}: {split_id: u64, from: string, token: string, amount: i128}, options?: MethodOptions) => Promise<AssembledTransaction<Result<void>>>
 
   /**
+   * Construct and simulate a get_splits transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Fetch several splits by id, preserving the order of `ids`.
+   * 
+   * Unknown ids return `None`. Each found split has its persistent TTL renewed;
+   * the instance TTL is left unchanged.
+   */
+  get_splits: ({ids}: {ids: Array<u64>}, options?: MethodOptions) => Promise<AssembledTransaction<Array<Option<Split>>>>
+
+  /**
    * Construct and simulate a create_split transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    * Create a new split. `shares[i]` is the weight of `recipients[i]`.
    */
@@ -171,6 +180,7 @@ export class Client extends ContractClient {
         "AAAAAAAAAEpUaGUgY29udHJhY3QgaW50ZXJmYWNlIHZlcnNpb24sIHNoYXJlZCBieSBldmVyeSBjb250cmFjdCBpbiB0aGUKd29ya3NwYWNlLgAAAAAAB3ZlcnNpb24AAAAAAAAAAAEAAAAE",
         "AAAAAAAAABRGZXRjaCBhIHNwbGl0IGJ5IGlkLgAAAAlnZXRfc3BsaXQAAAAAAAABAAAAAAAAAAhzcGxpdF9pZAAAAAYAAAABAAAD6AAAB9AAAAAFU3BsaXQAAAA=",
         "AAAAAAAAAMZUcmFuc2ZlciBgYW1vdW50YCBvZiBgdG9rZW5gIGZyb20gYGZyb21gIGFuZCBkaXN0cmlidXRlIGl0IGFjcm9zcyB0aGUKc3BsaXQncyByZWNpcGllbnRzIGluIHByb3BvcnRpb24gdG8gdGhlaXIgc2hhcmVzLiBBbnkgcm91bmRpbmcgZHVzdCBpcwphc3NpZ25lZCB0byB0aGUgZmluYWwgcmVjaXBpZW50IHNvIG5vIGZ1bmRzIGFyZSBzdHJhbmRlZC4AAAAAAApkaXN0cmlidXRlAAAAAAAEAAAAAAAAAAhzcGxpdF9pZAAAAAYAAAAAAAAABGZyb20AAAATAAAAAAAAAAV0b2tlbgAAAAAAABMAAAAAAAAABmFtb3VudAAAAAAACwAAAAEAAAPpAAAAAgAAB9AAAAAKU3BsaXRFcnJvcgAA",
+        "AAAAAAAAAKtGZXRjaCBzZXZlcmFsIHNwbGl0cyBieSBpZCwgcHJlc2VydmluZyB0aGUgb3JkZXIgb2YgYGlkc2AuCgpVbmtub3duIGlkcyByZXR1cm4gYE5vbmVgLiBFYWNoIGZvdW5kIHNwbGl0IGhhcyBpdHMgcGVyc2lzdGVudCBUVEwgcmVuZXdlZDsKdGhlIGluc3RhbmNlIFRUTCBpcyBsZWZ0IHVuY2hhbmdlZC4AAAAACmdldF9zcGxpdHMAAAAAAAEAAAAAAAAAA2lkcwAAAAPqAAAABgAAAAEAAAPqAAAD6AAAB9AAAAAFU3BsaXQAAAA=",
         "AAAAAAAAAEFDcmVhdGUgYSBuZXcgc3BsaXQuIGBzaGFyZXNbaV1gIGlzIHRoZSB3ZWlnaHQgb2YgYHJlY2lwaWVudHNbaV1gLgAAAAAAAAxjcmVhdGVfc3BsaXQAAAADAAAAAAAAAAdjcmVhdG9yAAAAABMAAAAAAAAACnJlY2lwaWVudHMAAAAAA+oAAAATAAAAAAAAAAZzaGFyZXMAAAAAA+oAAAAEAAAAAQAAA+kAAAAGAAAH0AAAAApTcGxpdEVycm9yAAA=",
         "AAAAAAAAAC9UaGUgaWQgdGhhdCB3aWxsIGJlIGFzc2lnbmVkIHRvIHRoZSBuZXh0IHNwbGl0LgAAAAANbmV4dF9zcGxpdF9pZAAAAAAAAAAAAAABAAAABg==",
         "AAAAAAAAAaVSZXBsYWNlIGEgc3BsaXQncyByZWNpcGllbnRzIGFuZCBzaGFyZXMgYmVmb3JlIGl0IGhhcyBiZWVuIGRpc3RyaWJ1dGVkLgoKT25seSB0aGUgY3JlYXRvciBtYXkgY2FsbCB0aGlzLCBhbmQgb25seSB3aGlsZSBubyBkaXN0cmlidXRpb24gaGFzCmhhcHBlbmVkIHlldDogb25jZSBmdW5kcyBoYXZlIGJlZW4gcGFpZCBvdXQgdGhlIGNvbmZpZ3VyYXRpb24gaXMgZnJvemVuLApzbyBhIGxhdGVyIGNoYW5nZSBjYW4gbmV2ZXIgcmV3cml0ZSBoaXN0b3J5LiBUaGUgdmVjdG9ycyBhcmUgdmFsaWRhdGVkCmV4YWN0bHkgbGlrZSBbYFNwbGl0c0NvbnRyYWN0OjpjcmVhdGVfc3BsaXRgXSdzIChub24tZW1wdHksIHNhbWUgbGVuZ3RoLApwb3NpdGl2ZSBzaGFyZXMsIG5vIGR1cGxpY2F0ZSByZWNpcGllbnQsIG5vIHNoYXJlLXN1bSBvdmVyZmxvdykuAAAAAAAADXVwZGF0ZV9zaGFyZXMAAAAAAAAEAAAAAAAAAAhzcGxpdF9pZAAAAAYAAAAAAAAAB2NyZWF0b3IAAAAAEwAAAAAAAAAKcmVjaXBpZW50cwAAAAAD6gAAABMAAAAAAAAABnNoYXJlcwAAAAAD6gAAAAQAAAABAAAD6QAAAAIAAAfQAAAAClNwbGl0RXJyb3IAAA==",
@@ -184,6 +194,7 @@ export class Client extends ContractClient {
     version: this.txFromJSON<u32>,
         get_split: this.txFromJSON<Option<Split>>,
         distribute: this.txFromJSON<Result<void>>,
+        get_splits: this.txFromJSON<Array<Option<Split>>>,
         create_split: this.txFromJSON<Result<u64>>,
         next_split_id: this.txFromJSON<u64>,
         update_shares: this.txFromJSON<Result<void>>,

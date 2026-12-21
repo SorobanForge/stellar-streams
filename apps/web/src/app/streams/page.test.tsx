@@ -76,6 +76,13 @@ vi.mock('../../components/AppHeader', () => ({
   AppHeader: () => null,
 }));
 
+// The `?id=` shared-link lookup reads the URL through next/navigation;
+// tests drive it by setting `searchParamsState.current` before rendering.
+const searchParamsState = vi.hoisted(() => ({ current: '' }));
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(searchParamsState.current),
+}));
+
 vi.mock('next/link', () => ({
   default: ({ children, href, ...rest }: { children: React.ReactNode; href: string }) => (
     <a href={href} {...rest}>
@@ -644,5 +651,99 @@ describe('StreamsDashboard - Pause and Resume controls (Issue #349)', () => {
         /Contract error: unauthorized/i,
       );
     });
+  });
+});
+
+describe('StreamsDashboard - stream lookup by URL parameter (#599)', () => {
+  const SENDER = 'GSENDER1111111111111111111111111111111111111111111111111';
+  const stream: Stream = {
+    id: '123',
+    sender: SENDER,
+    recipient: 'GRECIPIENT222222222222222222222222222222222222222222222222',
+    token: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+    totalAmount: '1000000000',
+    withdrawn: '0',
+    startTime: 1_700_000_000,
+    endTime: 1_700_100_000,
+    cliffTime: 1_700_000_000,
+    cancelled: false,
+    label: '',
+    reference: '',
+    pausedAt: null,
+    totalPaused: 0,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    searchParamsState.current = '';
+    vi.spyOn(StreamsClient.prototype, 'getStream').mockImplementation(
+      async (id: bigint | number | string) => (String(id) === '123' ? stream : null),
+    );
+    vi.spyOn(StreamsClient.prototype, 'claimable').mockResolvedValue(0n);
+    vi.spyOn(StreamsClient.prototype, 'getTokenMetadata').mockResolvedValue({
+      contractId: stream.token,
+      decimals: 7,
+      symbol: 'XLM',
+    });
+    vi.spyOn(StreamsClient.prototype, 'getConfig').mockResolvedValue({
+      admin: SENDER,
+      treasury: SENDER,
+      feeBps: 0,
+    });
+    vi.mocked(wallets.useWallet).mockReturnValue({
+      activeAddress: SENDER,
+      isConnected: true,
+      isConnecting: false,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      signTransaction: vi.fn(async () => 'signed-xdr'),
+    } as unknown as ReturnType<typeof wallets.useWallet>);
+    vi.mocked(hooks.useStreams).mockReturnValue({
+      streams: [],
+      loading: false,
+      loadingMore: false,
+      hasMore: false,
+      loadMore: vi.fn(),
+      error: null,
+      refresh: vi.fn(),
+    });
+  });
+
+  it('loads the stream named by ?id= on first render', async () => {
+    searchParamsState.current = 'id=123';
+    render(<StreamsDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Stream #123')).toBeTruthy();
+    });
+    expect(StreamsClient.prototype.getStream).toHaveBeenCalledWith('123');
+    expect((screen.getByPlaceholderText('Stream id') as HTMLInputElement).value).toBe('123');
+  });
+
+  it('shows a validation message for an invalid ?id= instead of querying', async () => {
+    searchParamsState.current = 'id=not-a-stream';
+    render(<StreamsDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/invalid stream id/i)).toBeTruthy();
+    });
+    expect(StreamsClient.prototype.getStream).not.toHaveBeenCalled();
+  });
+
+  it('still loads through the lookup form, and validates it the same way', async () => {
+    render(<StreamsDashboard />);
+    const idInput = screen.getByPlaceholderText('Stream id');
+
+    fireEvent.change(idInput, { target: { value: '-4' } });
+    fireEvent.click(screen.getByRole('button', { name: /load/i }));
+    expect(screen.getByText(/invalid stream id/i)).toBeTruthy();
+    expect(StreamsClient.prototype.getStream).not.toHaveBeenCalled();
+
+    fireEvent.change(idInput, { target: { value: '123' } });
+    fireEvent.click(screen.getByRole('button', { name: /load/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Stream #123')).toBeTruthy();
+    });
+    expect(StreamsClient.prototype.getStream).toHaveBeenCalledWith('123');
   });
 });

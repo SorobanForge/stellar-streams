@@ -9,6 +9,7 @@ import {
   isEscrowSchedule,
   isSplit,
   isStream,
+  isStreamConfig,
   normalizeConfig,
   normalizeEscrow,
   normalizeEscrowSchedule,
@@ -68,6 +69,8 @@ function makeStream(overrides: Partial<Stream> = {}): Stream {
     label: '',
     reference: '',
     cancelled: false,
+    pausedAt: null,
+    totalPaused: 0,
     ...overrides,
   };
 }
@@ -264,6 +267,7 @@ describe('domain normalizers', () => {
     });
     expect(running.pausedAt).toBeNull();
     expect(running.totalPaused).toBe(0);
+    expect(isStream({ ...rawStream, paused_at: null, total_paused: 0n })).toBe(true);
 
     const paused = normalizeStream({
       ...rawStream,
@@ -272,7 +276,9 @@ describe('domain normalizers', () => {
     });
     expect(paused.pausedAt).toBe(1_500);
     expect(paused.totalPaused).toBe(120);
+    expect(isStream({ ...rawStream, paused_at: 1_500n, total_paused: 120n })).toBe(true);
 
+    // A response from a deployment that predates the pause fields still works.
     const legacy = normalizeStream(rawStream);
     expect(legacy.pausedAt).toBeNull();
     expect(legacy.totalPaused).toBe(0);
@@ -323,6 +329,7 @@ describe('contract response guards', () => {
   it('accepts valid stream, config, escrow, and split payloads', () => {
     expect(isStream(rawStream)).toBe(true);
     expect(isConfig(rawConfig)).toBe(true);
+    expect(isStreamConfig(rawConfig)).toBe(true);
     expect(isEscrow(rawEscrow)).toBe(true);
     expect(isSplit(rawSplit)).toBe(true);
   });
@@ -334,6 +341,13 @@ describe('contract response guards', () => {
     ['stream', isStream, { ...rawStream, total_paused: 'not-a-bigint' }],
     ['config', isConfig, { ...rawConfig, fee_bps: '100' }],
     ['config', isConfig, { admin: 'GADMIN', fee_bps: 100 }],
+    ['streamConfig', isStreamConfig, null],
+    ['streamConfig', isStreamConfig, { treasury: 'GTREASURY', fee_bps: 100 }],
+    ['streamConfig', isStreamConfig, { admin: 'GADMIN', fee_bps: 100 }],
+    ['streamConfig', isStreamConfig, { admin: 'GADMIN', treasury: 'GTREASURY' }],
+    ['streamConfig', isStreamConfig, { ...rawConfig, fee_bps: '100' }],
+    ['streamConfig', isStreamConfig, { ...rawConfig, fee_bps: 12.5 }],
+    ['streamConfig', isStreamConfig, { ...rawConfig, fee_bps: 100n }],
     ['escrow', isEscrow, { ...rawEscrow, amount: '100' }],
     ['escrow', isEscrow, { ...rawEscrow, status: undefined }],
     ['split', isSplit, { ...rawSplit, id: 1 }],
@@ -344,6 +358,35 @@ describe('contract response guards', () => {
     ['split', isSplit, { ...rawSplit, total_shares: '100' }],
   ])('rejects malformed %s payloads', (_kind, guard, payload) => {
     expect(guard(payload)).toBe(false);
+  });
+
+  it('normalizes a valid config payload', () => {
+    expect(normalizeConfig(rawConfig)).toEqual({
+      admin: 'GADMIN',
+      treasury: 'GTREASURY',
+      feeBps: 100,
+    });
+  });
+
+  it('throws ContractResponseError when normalizing a config with missing or mistyped fields', () => {
+    expect(() => normalizeConfig(null)).toThrow(
+      new ContractResponseError('config', '<response>', 'an object'),
+    );
+    expect(() => normalizeConfig({ treasury: 'GTREASURY', fee_bps: 100 })).toThrow(
+      new ContractResponseError('config', 'admin', 'a string'),
+    );
+    expect(() => normalizeConfig({ admin: 'GADMIN', fee_bps: 100 })).toThrow(
+      new ContractResponseError('config', 'treasury', 'a string'),
+    );
+    expect(() => normalizeConfig({ admin: 'GADMIN', treasury: 'GTREASURY' })).toThrow(
+      new ContractResponseError('config', 'fee_bps', 'an integer'),
+    );
+    expect(() => normalizeConfig({ ...rawConfig, fee_bps: '100' })).toThrow(
+      new ContractResponseError('config', 'fee_bps', 'an integer'),
+    );
+    expect(() => normalizeConfig({ ...rawConfig, fee_bps: 12.5 })).toThrow(
+      new ContractResponseError('config', 'fee_bps', 'an integer'),
+    );
   });
 
   it('throws a typed error that names the invalid field at normalization', () => {
