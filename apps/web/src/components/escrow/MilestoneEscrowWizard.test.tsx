@@ -169,6 +169,110 @@ describe('MilestoneEscrowWizard', () => {
     expect(screen.getByTestId('wizard-totals')).toBeDefined();
   });
 
+  it('clears the details error when the amount changes', async () => {
+    renderWizard();
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    expect(await screen.findByText(/fix the highlighted agreement details/i)).toBeDefined();
+
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Amount' }), {
+      target: { value: '42' },
+    });
+
+    expect(screen.queryByText(/fix the highlighted agreement details/i)).toBeNull();
+  });
+
+  it('clears the recipient field error and the step error when it changes', async () => {
+    renderWizard();
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    expect(await screen.findByText(/fix the highlighted agreement details/i)).toBeDefined();
+    expect(screen.getByText('Recipient is required.')).toBeDefined();
+
+    fireEvent.change(screen.getByRole('textbox', { name: /recipient/i }), {
+      target: { value: RECIPIENT },
+    });
+
+    expect(screen.queryByText('Recipient is required.')).toBeNull();
+    expect(screen.queryByText(/fix the highlighted agreement details/i)).toBeNull();
+    // Errors for untouched fields are not cleared.
+    expect(screen.getByText('Arbiter is required.')).toBeDefined();
+  });
+
+  it('clears the details error when the deadline changes', async () => {
+    renderWizard();
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    expect(await screen.findByText(/fix the highlighted agreement details/i)).toBeDefined();
+
+    fireEvent.change(screen.getByLabelText('Deadline'), {
+      target: { value: '2030-06-01T12:00' },
+    });
+
+    expect(screen.queryByText(/fix the highlighted agreement details/i)).toBeNull();
+  });
+
+  it('clears the milestone schedule error when a milestone changes', async () => {
+    renderWizard();
+    await goToMilestones();
+
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Milestone 1' }), {
+      target: { value: '10' },
+    });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Milestone 2' }), {
+      target: { value: '40' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    expect(
+      (await screen.findAllByText(/must add up to the escrow amount/i)).length,
+    ).toBeGreaterThan(0);
+
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Milestone 2' }), {
+      target: { value: '90' },
+    });
+
+    expect(screen.queryByText(/must add up to the escrow amount/i)).toBeNull();
+  });
+
+  it('keeps a submission error through field edits until the next submit', async () => {
+    const createMilestoneEscrow = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('MilestoneScheduleInvalid'))
+      .mockResolvedValue({ id: 9n, hash: 'abc123' });
+    const client = mockClient({
+      createMilestoneEscrow: createMilestoneEscrow as EscrowClient['createMilestoneEscrow'],
+    });
+    renderWizard(client);
+    await goToMilestones();
+    fireEvent.click(screen.getByRole('button', { name: /split evenly/i }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /create escrow/i }));
+
+    expect(await screen.findByText('MilestoneScheduleInvalid')).toBeDefined();
+
+    // Editing fields on earlier steps must not clear the server error.
+    fireEvent.click(screen.getByRole('button', { name: /back/i }));
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Milestone 1' }), {
+      target: { value: '40' },
+    });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Milestone 2' }), {
+      target: { value: '60' },
+    });
+    expect(screen.getByText('MilestoneScheduleInvalid')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: /back/i }));
+    fireEvent.change(screen.getByRole('textbox', { name: /recipient/i }), {
+      target: { value: RECIPIENT },
+    });
+    expect(screen.getByText('MilestoneScheduleInvalid')).toBeDefined();
+
+    // The next submit clears it, and the retried create succeeds.
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /create escrow/i }));
+
+    await waitFor(() => expect(createMilestoneEscrow).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/escrow created/i)).toBeDefined();
+    expect(screen.queryByText('MilestoneScheduleInvalid')).toBeNull();
+  });
+
   it('adds and removes milestone rows within the contract limits', async () => {
     renderWizard();
     await goToMilestones();

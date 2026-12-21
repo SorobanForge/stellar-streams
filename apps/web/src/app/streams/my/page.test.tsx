@@ -60,6 +60,8 @@ function stream(overrides: Partial<Stream> & { id: string }): Stream {
     cancelled: false,
     label: 'Q4 payroll',
     reference: '',
+    pausedAt: null,
+    totalPaused: 0,
     ...overrides,
   };
 }
