@@ -58,8 +58,8 @@ export function parseEnvironment(env?: Record<string, string | undefined>): Pars
 
   // Extract raw values from environment
   const rawNetwork = environment[ENV_VARS.NETWORK]?.trim() || DEFAULTS.NETWORK;
-  const rawHorizonUrl = environment[ENV_VARS.HORIZON_URL]?.trim();
-  const rawSorobanRpcUrl = environment[ENV_VARS.SOROBAN_RPC_URL]?.trim();
+  const rawHorizonUrl = trimTrailingSlash(environment[ENV_VARS.HORIZON_URL]?.trim());
+  const rawSorobanRpcUrl = trimTrailingSlash(environment[ENV_VARS.SOROBAN_RPC_URL]?.trim());
   const rawNetworkPassphrase = environment[ENV_VARS.NETWORK_PASSPHRASE]?.trim();
   const rawExpertUrl = environment[ENV_VARS.EXPERT_URL]?.trim();
   const rawStreamContractId = environment[ENV_VARS.STREAM_CONTRACT_ID]?.trim();
@@ -274,12 +274,23 @@ function determineNetworkSource(
  * Plain http is allowed so a local quickstart node keeps working.
  */
 function isHttpUrl(value: string): boolean {
+  if (!/^https?:\/\//i.test(value)) return false;
   try {
     const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname.length > 0;
   } catch {
     return false;
   }
+}
+
+/**
+ * Remove exactly one trailing slash from an endpoint URL.
+ *
+ * RPC and Horizon clients should receive the normalized value, while network
+ * matching must compare the same form that is returned in the final config.
+ */
+function trimTrailingSlash(value: string | undefined): string | undefined {
+  return value?.endsWith('/') ? value.slice(0, -1) : value;
 }
 
 /**
