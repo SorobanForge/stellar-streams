@@ -26,11 +26,11 @@ export class UsageError extends Error {
  * `@stellar-starter-kit/config`, the same registry the SDK and dashboard use.
  */
 export function resolveNetwork(name: string): NetworkConfig {
-  const config = KNOWN_NETWORKS[name as Network];
+  const config = Object.prototype.hasOwnProperty.call(KNOWN_NETWORKS, name)
+    ? KNOWN_NETWORKS[name as Network]
+    : undefined;
   if (!config) {
-    throw new UsageError(
-      `Unknown network "${name}". Expected one of: ${NETWORK_NAMES.join(', ')}.`,
-    );
+    throw new UsageError(`Unknown network. Expected one of: ${NETWORK_NAMES.join(', ')}.`);
   }
   return config;
 }
@@ -40,16 +40,23 @@ export function resolveNetworkName(flag: string | undefined): string {
   return flag ?? process.env[NETWORK_ENV] ?? 'testnet';
 }
 
-/** Reads the stream contract id from `--contract-id` or the environment. */
-export function resolveContractId(flag: string | undefined): ContractId {
+/** Reads and validates an optional stream contract id from the CLI or environment. */
+export function resolveOptionalContractId(flag: string | undefined): ContractId | undefined {
   const contractId = flag ?? process.env[CONTRACT_ID_ENV];
+  if (!contractId) return undefined;
+  if (!StrKey.isValidContract(contractId)) {
+    throw new Error('Invalid contract id (expected a valid Stellar contract id beginning with C).');
+  }
+  return contractId as ContractId;
+}
+
+/** Reads the required stream contract id from `--contract-id` or the environment. */
+export function resolveContractId(flag: string | undefined): ContractId {
+  const contractId = resolveOptionalContractId(flag);
   if (!contractId) {
     throw new Error(`Missing stream contract id. Pass --contract-id or set ${CONTRACT_ID_ENV}.`);
   }
-  if (!StrKey.isValidContract(contractId)) {
-    throw new Error(`"${contractId}" is not a valid contract id (expected C...).`);
-  }
-  return contractId as ContractId;
+  return contractId;
 }
 
 /**
