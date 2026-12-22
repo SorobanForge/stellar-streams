@@ -1,7 +1,7 @@
 # `streams` CLI Command Reference
 
 `packages/cli` ships the `streams` executable for scripting the `stream`
-contract without the dashboard. It is a plain Node 20+ program: argument
+contract without the dashboard. It is a plain Node 22+ program: argument
 parsing uses `node:util`'s `parseArgs` in strict mode, and all chain access goes
 through `@stellar-starter-kit/sdk`, so the CLI adds no framework dependency of
 its own.
@@ -30,6 +30,7 @@ streams <command> [arguments] [options]
 
 Supported commands:
 
+- `config` — print the resolved network and contract settings
 - `create` — lock tokens in a new payment stream
 - `show <stream-id>` — fetch and print a stream record
 - `withdraw <stream-id>` — withdraw all currently claimable tokens
@@ -74,8 +75,32 @@ streams show 12 \
   --contract-id CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4 \
   --secret-key S...
 
+# Inspect resolved public settings without loading a signing key
+streams config
+streams config --json
+
 # Simulate a write without signing or submitting
 streams withdraw 12 --dry-run
+```
+
+### `streams config`
+
+Prints the network, network passphrase, RPC URL, stream contract ID, and token
+contract ID that the CLI resolves from its options and environment. `--network`
+overrides `STREAMS_NETWORK`, and `--contract-id` overrides
+`STREAMS_CONTRACT_ID`. The token ID comes from `--token` when supplied, or from
+the network's native XLM SAC default. An unset stream contract ID is shown as
+`(not configured)` in human-readable output and `null` in JSON; this command
+still succeeds so it can help diagnose incomplete setup.
+
+Use `--json` for a single JSON object on stdout. The command is read-only and
+does not require or print a signing key. RPC URL user information, sensitive
+query parameters, and URL fragments are redacted if present.
+
+```bash
+streams config
+streams config --network local --json
+streams config --token C...
 ```
 
 ## Commands
@@ -234,13 +259,13 @@ pass `--network local`; the RPC URL resolves to
 
 `--dry-run` has no effect on `show`, which is already read-only.
 
-### JSON output and `--json`
+### JSON output
 
-`streams` does not define a separate `--json` flag — passing `--json` is
-rejected by strict argument parsing with exit code `2`. Instead, output format
-is determined by the command and `--dry-run`:
+`--json` is supported by `streams config`. Other command output is determined by
+the command and `--dry-run`:
 
 - **`show`** always writes pretty-printed JSON to `stdout`.
+- **`config --json`** writes the resolved configuration object to `stdout`.
 - **`create --dry-run`** and **`withdraw --dry-run`** always write
   pretty-printed JSON to `stdout`.
 - **`create`** and **`withdraw`** (without `--dry-run`) write a single
@@ -250,8 +275,9 @@ is determined by the command and `--dry-run`:
   into `jq`.
 
 ```bash
-# Pipe `show` or `--dry-run` directly into jq
+# Pipe `show`, `config --json` or `--dry-run` directly into jq
 streams show 12 --network testnet | jq '{id, totalAmount, withdrawn, cancelled}'
+streams config --json | jq '.rpcUrl'
 streams withdraw 12 --dry-run | jq -r '.minResourceFee'
 ```
 
