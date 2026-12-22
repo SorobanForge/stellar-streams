@@ -1,8 +1,8 @@
 {
-  "$comment": "Maximum optimized WASM size per contract, in bytes. Soroban caps a contract at 65536 bytes. Measured on 2026-12-21: stream 49910, splits 18184, escrow 27367; each budget adds roughly 15% headroom so a careless change fails before it reaches the on-chain limit. Update a budget deliberately in the same PR that explains the growth.",
+  "$comment": "Maximum optimized WASM size per contract, in bytes. Soroban caps a contract at 65536 bytes. Measured on 2026-12-21 after adding the stream preview_cancel view: stream 52333, splits 18188, escrow 27375. The stream budget is raised to 53000 for this read-only API and remains 2536 bytes below the on-chain limit. Update a budget deliberately in the same PR that explains the growth.",
   "contracts": {
     "stream": {
-      "maxBytes": 52000
+      "maxBytes": 53000
     },
     "splits": {
       "maxBytes": 21000

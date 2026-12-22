@@ -10,6 +10,7 @@ import {
 } from '@stellar/stellar-sdk';
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 import { assetContractId } from './index';
+import type { ContractId } from '@stellar-starter-kit/types';
 import {
   CONTRACT_ID,
   PUBLIC_KEY,
@@ -64,7 +65,7 @@ describe('arbitrary token contracts', () => {
     expect(stream?.label).toBe('Q4 payroll');
     expect(stream?.reference).toBe('INV-2026-0042');
 
-    const metadata = await client.getTokenMetadata(stream!.token);
+    const metadata = await client.getTokenMetadata(stream!.token as ContractId);
     expect(metadata).toEqual({ contractId: USDC_TOKEN, decimals: 6, symbol: 'USDC' });
 
     // Metadata is simulated against the token contract, not the stream contract.
@@ -79,8 +80,8 @@ describe('arbitrary token contracts', () => {
 
   it('caches token metadata per contract id', async () => {
     const client = makeClient({ transport: rpc });
-    await client.getTokenMetadata(USDC_TOKEN);
-    await client.getTokenMetadata(USDC_TOKEN);
+    await client.getTokenMetadata(USDC_TOKEN as ContractId);
+    await client.getTokenMetadata(USDC_TOKEN as ContractId);
 
     expect(rpc.simulateTransaction).toHaveBeenCalledTimes(2);
   });
@@ -93,7 +94,7 @@ describe('arbitrary token contracts', () => {
     await makeClient({ transport: rpc }).createStream({
       sender: PUBLIC_KEY,
       recipient,
-      token: USDC_TOKEN,
+      token: USDC_TOKEN as ContractId,
       amount: '2500000',
       startTime: 1_000,
       endTime: 2_000,
@@ -108,14 +109,14 @@ describe('arbitrary token contracts', () => {
 
   it('rejects a token that is not a contract id', async () => {
     const client = makeClient({ transport: rpc });
-    await expect(client.getTokenMetadata('not-a-contract')).rejects.toThrow(
+    await expect(client.getTokenMetadata('not-a-contract' as ContractId)).rejects.toThrow(
       'Invalid token contract id',
     );
     await expect(
       client.createStream({
         sender: PUBLIC_KEY,
         recipient: PUBLIC_KEY,
-        token: PUBLIC_KEY, // a G... account, not a token contract
+        token: PUBLIC_KEY as ContractId, // a G... account, not a token contract
         amount: '1',
         startTime: 1_000,
         endTime: 2_000,

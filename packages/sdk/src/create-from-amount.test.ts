@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Keypair, StrKey, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
+import type { ContractId } from '@stellar-starter-kit/types';
 import type { CreateStreamFromAmountParams } from './index';
 import {
   CONTRACT_ID,
@@ -26,7 +27,7 @@ function validParams(
   return {
     sender: PUBLIC_KEY,
     recipient: Keypair.random().publicKey(),
-    token: TOKEN,
+    token: TOKEN as ContractId,
     amount: '12.5',
     startTime: 1_000,
     endTime: 2_000,
@@ -151,6 +152,21 @@ describe('createStreamFromAmount', () => {
     expect(signTransaction).not.toHaveBeenCalled();
     expect(rpc.prepareTransaction).not.toHaveBeenCalled();
   });
+
+  it.each([NaN, Infinity, -Infinity])(
+    'rejects non-finite human amount %s before metadata or transaction work',
+    async (amount) => {
+      rpc = metadataRpc(7);
+      const signTransaction = vi.fn(async (txXdr: string) => txXdr);
+      await expect(
+        makeClient({ transport: rpc, signTransaction }).createStreamFromAmount(
+          validParams({ amount: amount as unknown as string }),
+        ),
+      ).rejects.toBeInstanceOf(TypeError);
+      expect(signTransaction).not.toHaveBeenCalled();
+      expect(rpc.prepareTransaction).not.toHaveBeenCalled();
+    },
+  );
 
   it('validates the other fields before the metadata lookup', async () => {
     rpc = metadataRpc(7);

@@ -10,7 +10,7 @@ export function jsonReplacer(_key: string, value: unknown): unknown {
 export function parseAmount(value: string): string {
   const normalized = value.replace(/_/g, '');
   if (!/^\d+$/.test(normalized)) {
-    throw new Error(`Invalid amount "${value}": expected a whole number of base units.`);
+    throw new TypeError(`Invalid amount "${value}": expected a positive whole number of base units.`);
   }
   const amount = normalized.replace(/^0+(?=\d)/, '');
   if (amount === '0') {

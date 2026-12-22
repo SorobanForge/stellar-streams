@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Address, Keypair, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
-import type { EscrowStatus } from '@stellar-starter-kit/types';
+import type { ContractId, EscrowStatus } from '@stellar-starter-kit/types';
 import { EscrowError } from './index';
 import {
   CONTRACT_ID,
@@ -223,7 +223,7 @@ describe('EscrowClient writes', () => {
       payer: PUBLIC_KEY,
       payee: PAYEE,
       arbiter: ARBITER,
-      token: CONTRACT_ID,
+      token: CONTRACT_ID as ContractId,
       amount: '500000000',
       deadline: '2000',
     });
@@ -243,7 +243,7 @@ describe('EscrowClient writes', () => {
         payer: PUBLIC_KEY,
         payee: PAYEE,
         arbiter: ARBITER,
-        token: PUBLIC_KEY, // a G... account, not a token contract
+        token: PUBLIC_KEY as ContractId, // a G... account, not a token contract
         amount: '1',
         deadline: '2000',
       }),
@@ -282,7 +282,7 @@ describe('EscrowClient writes', () => {
         payer: PUBLIC_KEY,
         payee: PAYEE,
         arbiter: ARBITER,
-        token: CONTRACT_ID,
+        token: CONTRACT_ID as ContractId,
         amount: '1000',
         deadline: '2000',
         milestoneAmounts: [400n, 600n],
@@ -309,7 +309,7 @@ describe('EscrowClient writes', () => {
         payer: PUBLIC_KEY,
         payee: PAYEE,
         arbiter: ARBITER,
-        token: CONTRACT_ID,
+        token: CONTRACT_ID as ContractId,
         amount: '1000',
         deadline: '2000',
         milestoneAmounts,

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { StreamsClient, TokenMetadata } from '@stellar-starter-kit/sdk';
+import type { ContractId } from '@stellar-starter-kit/types';
 
 export interface UseTokenMetadataResult {
   metadata: TokenMetadata | null;
@@ -74,7 +75,7 @@ export function useTokenMetadata(
 
     let pending = existing?.promise;
     if (!pending) {
-      const fetchMeta = () => client.getTokenMetadata(normalizedId);
+      const fetchMeta = () => client.getTokenMetadata(normalizedId as ContractId);
       pending = new Promise<TokenMetadata>((resolve) => resolve(fetchMeta()));
       const entry: TokenMetadataEntry = { promise: pending };
       clientCache.set(normalizedId, entry);

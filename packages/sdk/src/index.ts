@@ -19,6 +19,7 @@ import { decodeStreamEvent } from './events.js';
 // Type-only: the SDK never imports another workspace package at runtime, so
 // its tests run in CI's `test` job straight off a checkout with no build step.
 import type {
+  ContractId,
   CreateEscrowParams,
   CreateStreamParams,
   Escrow,
@@ -1914,7 +1915,7 @@ export interface CreateStreamsParams {
   /** Account that funds every stream and signs the batch. */
   sender: string;
   /** Token contract id (`C...`) every stream locks. */
-  token: string;
+  token: ContractId;
   /** Streams to create, 1 to {@link MAX_BATCH_STREAMS} entries. */
   entries: CreateStreamsEntry[];
 }
@@ -2469,7 +2470,7 @@ export class StreamsClient extends SorobanClient {
     else this.tokens.delete(tokenId);
   }
 
-  async getTokenMetadata(tokenId: string): Promise<TokenMetadata> {
+  async getTokenMetadata(tokenId: ContractId): Promise<TokenMetadata> {
     assertTokenId(tokenId);
     let pending = this.tokens.get(tokenId);
     if (!pending) {
@@ -3560,7 +3561,7 @@ function parseAmount(amount: string): bigint {
   try {
     value = BigInt(amount);
   } catch {
-    throw new Error(`Invalid amount: ${amount}. Expected a decimal integer string.`);
+    throw new TypeError(`Invalid amount: ${amount}. Expected a decimal integer string.`);
   }
   if (value < I128_MIN || value > I128_MAX) {
     throw new Error(`Invalid amount: ${amount}. Must fit in a signed 128-bit integer.`);
