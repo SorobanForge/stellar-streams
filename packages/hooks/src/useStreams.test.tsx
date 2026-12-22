@@ -19,6 +19,8 @@ function fakeStream(id: string, address: string): Stream {
     label: '',
     reference: '',
     cancelled: false,
+    pausedAt: null,
+    totalPaused: 0,
   };
 }
 

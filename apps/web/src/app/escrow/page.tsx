@@ -7,11 +7,13 @@ import { EscrowClient } from '@stellar-starter-kit/contracts';
 import { EscrowClient as EscrowSdkClient } from '@stellar-starter-kit/sdk';
 import { Footer } from '@stellar-starter-kit/ui';
 import type { EnvironmentConfig } from '@stellar-starter-kit/config';
+import { shortAddress } from '@stellar-starter-kit/utils';
 import { environmentConfig, environmentErrors } from '../../lib/environment';
 import ConfigurationError from '../../components/ConfigurationError';
 import { AppHeader } from '../../components/AppHeader';
 import { MilestoneEscrowWizard } from '../../components/escrow/MilestoneEscrowWizard';
 import { ArbiterReleasePanel } from '../../components/escrow/ArbiterReleasePanel';
+import { RecentEscrows } from '../../components/escrow/RecentEscrows';
 import { probeMilestoneSupport, type MilestoneSupport } from '../../lib/escrow-milestones';
 import CopyButton from '../../components/CopyButton';
 import { normalizeEscrow, type RawEscrow, type Escrow } from '@stellar-starter-kit/types';
@@ -377,6 +379,18 @@ function EscrowDemo({ config }: { config: EnvironmentConfig }) {
     }
   };
 
+  // Deep link from the recent-escrows list: `/escrow?id=N` opens the lookup
+  // (detail) view for that escrow.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('id');
+    if (!id || !/^\d+$/.test(id)) return;
+    setActiveTab('lookup');
+    setLookupId(id);
+    if (contractConfigured) void handleLookupEscrow(id);
+    // Run once on mount: later lookups are user-driven.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <div className="bg-background text-foreground min-h-screen selection:bg-purple-500/30 selection:text-purple-200">
       {/* Background decoration */}
@@ -441,8 +455,7 @@ function EscrowDemo({ config }: { config: EnvironmentConfig }) {
                       <>
                         <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500"></span>
                         <span className="text-muted-foreground font-mono">
-                          {activeAddress?.substring(0, 8)}...
-                          {activeAddress?.substring(activeAddress.length - 8)} ({activeProvider})
+                          {shortAddress(activeAddress ?? '', 8, 8)} ({activeProvider})
                         </span>
                         {activeAddress ? (
                           <CopyButton value={activeAddress} label="wallet address" />
@@ -938,6 +951,12 @@ function EscrowDemo({ config }: { config: EnvironmentConfig }) {
             </div>
           </div>
         </div>
+        {contractConfigured && (
+          <RecentEscrows
+            client={milestoneClient}
+            detailHref={(id) => `/escrow?id=${encodeURIComponent(id)}`}
+          />
+        )}
       </main>
 
       <Footer />

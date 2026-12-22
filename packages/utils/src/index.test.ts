@@ -1,10 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
   formatAddress,
+  shortAddress,
+  formatLocaleNumber,
   formatStroopsToXlm,
+  getNumberFormatter,
   parseXlmToStroops,
   mulDiv,
   formatDuration,
+  breakDownDuration,
   formatRelativeTime,
   computeVestedAmount,
   computeClaimable,
@@ -21,6 +25,7 @@ import {
   toCsv,
   vestingCurve,
   type ClaimableStream,
+  type DurationBreakdown,
 } from './index';
 
 function parseCsv(csv: string): string[][] {
@@ -98,6 +103,102 @@ describe('formatAddress', () => {
 
   it('returns short values unchanged', () => {
     expect(formatAddress('GD3W')).toBe('GD3W');
+  });
+});
+
+describe('shortAddress', () => {
+  const ACCOUNT = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+  const CONTRACT = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+
+  it('shortens a standard account address to GABC...WXYZ', () => {
+    expect(shortAddress(ACCOUNT)).toBe('GA5Z...KZVN');
+  });
+
+  it('shortens a contract id to GABC...WXYZ', () => {
+    expect(shortAddress(CONTRACT)).toBe('CDLZ...CYSC');
+  });
+
+  it('honors custom head and tail lengths', () => {
+    expect(shortAddress(ACCOUNT, 6, 6)).toBe('GA5ZSE...K4KZVN');
+    expect(shortAddress(ACCOUNT, 2, 2)).toBe('GA...VN');
+  });
+
+  it('returns values shorter than head + tail unchanged', () => {
+    expect(shortAddress('GABC')).toBe('GABC');
+    expect(shortAddress('GABCD')).toBe('GABCD');
+  });
+
+  it('returns non-address strings unchanged when too short to truncate', () => {
+    expect(shortAddress('hello')).toBe('hello');
+    expect(shortAddress('')).toBe('');
+  });
+
+  it('truncates a long non-address string without validating it', () => {
+    expect(shortAddress('not-an-address-string')).toBe('not-...ring');
+  });
+
+  it('omits the tail when tail is zero', () => {
+    expect(shortAddress(ACCOUNT, 8, 0)).toBe('GA5ZSEJY...');
+  });
+});
+
+describe('getNumberFormatter & formatLocaleNumber', () => {
+  it('reuses one Intl.NumberFormat instance for repeated calls with the same locale and options', () => {
+    const first = getNumberFormatter('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    });
+    const second = getNumberFormatter('en-US', {
+      maximumFractionDigits: 4,
+      minimumFractionDigits: 2,
+    });
+    const otherLocale = getNumberFormatter('de-DE', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    });
+    const otherOptions = getNumberFormatter('en-US', { maximumFractionDigits: 2 });
+
+    expect(first).toBe(second);
+    expect(first).not.toBe(otherLocale);
+    expect(first).not.toBe(otherOptions);
+    expect(getNumberFormatter('en-US')).toBe(getNumberFormatter('en-US', {}));
+    expect(getNumberFormatter(['en-US', 'en-GB'])).toBe(getNumberFormatter(['en-US', 'en-GB']));
+  });
+
+  it('produces byte-identical output to new Intl.NumberFormat across locales and options', () => {
+    const cases: Array<{
+      value: number | bigint;
+      locale?: string | readonly string[];
+      options?: Intl.NumberFormatOptions;
+    }> = [
+      { value: 1234567.89, locale: 'en-US' },
+      { value: 1234567.89, locale: 'de-DE' },
+      { value: 1234567.89, locale: 'fr-FR' },
+      { value: 1234567.89, locale: 'ja-JP' },
+      {
+        value: 42.5,
+        locale: 'en-US',
+        options: { minimumFractionDigits: 2, maximumFractionDigits: 4 },
+      },
+      {
+        value: 9_007_199_254_740_993n,
+        locale: 'en-US',
+        options: { useGrouping: true },
+      },
+      {
+        value: -1000.25,
+        locale: ['en-GB', 'en-US'],
+        options: { style: 'currency', currency: 'USD' },
+      },
+    ];
+
+    for (const { value, locale, options } of cases) {
+      const expected = new Intl.NumberFormat(
+        locale === undefined ? undefined : typeof locale === 'string' ? locale : [...locale],
+        options,
+      ).format(value);
+      expect(formatLocaleNumber(value, locale, options)).toBe(expected);
+    }
   });
 });
 
@@ -257,7 +358,7 @@ describe('formatDuration', () => {
     expect(formatDuration(90)).toBe('1m');
     expect(formatDuration(3_661)).toBe('1h 1m');
     expect(formatDuration(90_061)).toBe('1d 1h 1m');
-    expect(formatDuration(-5)).toBe('0s');
+    expect(formatDuration(0)).toBe('0s');
   });
 
   it('keeps exact day output through 7 days', () => {
@@ -272,6 +373,59 @@ describe('formatDuration', () => {
 
   it('renders a year for 365 days', () => {
     expect(formatDuration(365 * 86_400)).toBe('1y');
+  });
+
+  it('formats 365-day and 366-day leap-year durations accurately', () => {
+    const commonYearSeconds = (Date.UTC(2023, 12, 1) - Date.UTC(2023, 0, 1)) / 1_000;
+    const leapYearSeconds = (Date.UTC(2024, 12, 1) - Date.UTC(2024, 0, 1)) / 1_000;
+
+    expect(commonYearSeconds).toBe(365 * 86_400);
+    expect(leapYearSeconds).toBe(366 * 86_400);
+    expect(formatDuration(commonYearSeconds)).toBe('1y');
+    expect(formatDuration(leapYearSeconds)).toBe('1y 1d');
+    expect(parseDuration(formatDuration(leapYearSeconds))).toBe(366 * 86_400);
+  });
+
+  it('distinguishes 28-, 29-, 30-, and 31-day calendar months without assuming 30-day months', () => {
+    const utcSpanSeconds = (start: number, end: number): number => (end - start) / 1_000;
+
+    const febCommon = utcSpanSeconds(Date.UTC(2023, 1, 1), Date.UTC(2023, 2, 1));
+    const febLeap = utcSpanSeconds(Date.UTC(2024, 1, 1), Date.UTC(2024, 2, 1));
+    const apr = utcSpanSeconds(Date.UTC(2024, 3, 1), Date.UTC(2024, 4, 1));
+    const jan = utcSpanSeconds(Date.UTC(2024, 0, 1), Date.UTC(2024, 1, 1));
+
+    expect(febCommon).toBe(28 * 86_400);
+    expect(febLeap).toBe(29 * 86_400);
+    expect(apr).toBe(30 * 86_400);
+    expect(jan).toBe(31 * 86_400);
+
+    expect(formatDuration(febCommon)).toBe('4w');
+    expect(formatDuration(febLeap)).toBe('4w 1d');
+    expect(formatDuration(apr)).toBe('1mo');
+    expect(formatDuration(jan)).toBe('1mo 1d');
+
+    expect(parseDuration(formatDuration(febCommon))).toBe(febCommon);
+    expect(parseDuration(formatDuration(febLeap))).toBe(febLeap);
+    expect(parseDuration(formatDuration(apr))).toBe(apr);
+    expect(parseDuration(formatDuration(jan))).toBe(jan);
+  });
+
+  it('preserves exact seconds across February 29 independent of local timezone', () => {
+    const leapStart = Date.UTC(2024, 1, 28, 12, 30, 0) / 1_000;
+    const leapEnd = Date.UTC(2024, 2, 1, 12, 30, 0) / 1_000;
+    const leapSpan = leapEnd - leapStart;
+
+    const commonStart = Date.UTC(2023, 1, 28, 12, 30, 0) / 1_000;
+    const commonEnd = Date.UTC(2023, 2, 1, 12, 30, 0) / 1_000;
+    const commonSpan = commonEnd - commonStart;
+
+    expect(leapSpan).toBe(2 * 86_400);
+    expect(commonSpan).toBe(86_400);
+    expect(formatDuration(leapSpan)).toBe('2d');
+    expect(formatDuration(commonSpan)).toBe('1d');
+    expect(formatRelativeTime(leapEnd, leapStart)).toBe('in 2d');
+    expect(formatRelativeTime(leapStart, leapEnd)).toBe('2d ago');
+    expect(formatRelativeTime(commonEnd, commonStart)).toBe('in 1d');
   });
 
   it('renders only the two most significant units for long schedules', () => {
@@ -415,6 +569,31 @@ describe('vesting math', () => {
     expect(computeProgressBps(schedule, 1_000)).toBe(10_000);
     expect(formatBps(5_000)).toBe('50%');
     expect(formatBps(2_550)).toBe('25.5%');
+  });
+
+  it('keeps the truncating rounding rule for ordinary progress values', () => {
+    expect(computeProgressBps(schedule, 1)).toBe(10);
+    expect(computeProgressBps(schedule, 333)).toBe(3_330);
+    expect(computeProgressBps(schedule, 999)).toBe(9_990);
+  });
+
+  it('folds paused time out of the progress calculation', () => {
+    // Same pause windows as computeVestedAmount: 500 seconds already paused,
+    // or a pending pause at t=250 evaluated at t=750.
+    expect(computeProgressBps({ ...schedule, totalPaused: 500 }, 1_000)).toBe(5_000);
+    expect(computeProgressBps({ ...schedule, pausedAt: 250 }, 750)).toBe(2_500);
+  });
+
+  it('clamps progress above the total to 100 percent', () => {
+    // A negative pause count credits more than the full duration; the result
+    // must still stop at 10000 basis points.
+    expect(computeProgressBps({ ...schedule, totalPaused: -500 }, 500)).toBe(10_000);
+    expect(computeProgressBps(schedule, 5_000)).toBe(10_000);
+  });
+
+  it('clamps negative vested values to 0 percent', () => {
+    expect(computeProgressBps({ ...schedule, totalPaused: 5_000 }, 500)).toBe(0);
+    expect(computeProgressBps({ ...schedule, totalAmount: -1_000n }, 500)).toBe(0);
   });
 
   it('keeps the pre-pause results when no pause fields are passed', () => {
@@ -606,6 +785,14 @@ describe('parseTokenAmount', () => {
     expect(() => parseTokenAmount('abc', 6)).toThrow('Invalid token amount');
     expect(() => parseTokenAmount('1', -1)).toThrow('Invalid token decimals');
   });
+
+  it.each([NaN, Infinity, -Infinity])(
+    'rejects non-finite number %s with a typed error',
+    (amount) => {
+      expect(() => parseTokenAmount(amount, 6)).toThrow(TypeError);
+      expect(() => parseTokenAmount(amount, 6)).toThrow('Invalid token amount');
+    },
+  );
 });
 
 describe('mulDiv', () => {
@@ -832,4 +1019,81 @@ describe('vestingCurve', () => {
     const single = vestingCurve({ start: 500, cliff: 500, end: 500, deposit: 1_000n });
     expect(single).toEqual([{ t: 500, vested: 1_000n }]);
   });
+});
+
+describe('formatDuration with negative input', () => {
+  it('still formats zero as 0s', () => {
+    expect(formatDuration(0)).toBe('0s');
+    expect(formatDuration(-0)).toBe('0s');
+  });
+
+  it('throws a RangeError for -1', () => {
+    expect(() => formatDuration(-1)).toThrow(RangeError);
+    expect(() => formatDuration(-1)).toThrow(
+      'formatDuration: seconds must not be negative (received -1)',
+    );
+  });
+
+  it('throws for fractional and infinite negative values', () => {
+    expect(() => formatDuration(-0.5)).toThrow(RangeError);
+    expect(() => formatDuration(Number.NEGATIVE_INFINITY)).toThrow(RangeError);
+  });
+});
+
+describe('breakDownDuration', () => {
+  const sumBack = (parts: DurationBreakdown): number =>
+    parts.days * 86_400 + parts.hours * 3_600 + parts.minutes * 60 + parts.seconds;
+
+  it('returns zeros for zero', () => {
+    expect(breakDownDuration(0)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 0 });
+  });
+
+  it('handles a single second', () => {
+    expect(breakDownDuration(1)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 1 });
+  });
+
+  it('splits a mixed value', () => {
+    expect(breakDownDuration(90_061)).toEqual({ days: 1, hours: 1, minutes: 1, seconds: 1 });
+  });
+
+  it('rolls over at every unit boundary', () => {
+    expect(breakDownDuration(59)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 59 });
+    expect(breakDownDuration(60)).toEqual({ days: 0, hours: 0, minutes: 1, seconds: 0 });
+    expect(breakDownDuration(3_599)).toEqual({ days: 0, hours: 0, minutes: 59, seconds: 59 });
+    expect(breakDownDuration(3_600)).toEqual({ days: 0, hours: 1, minutes: 0, seconds: 0 });
+    expect(breakDownDuration(86_399)).toEqual({ days: 0, hours: 23, minutes: 59, seconds: 59 });
+    expect(breakDownDuration(86_400)).toEqual({ days: 1, hours: 0, minutes: 0, seconds: 0 });
+  });
+
+  it('handles a multi-year value', () => {
+    const seconds = 3 * 365 * 86_400 + 2 * 86_400 + 5 * 3_600 + 7 * 60 + 9;
+    expect(breakDownDuration(seconds)).toEqual({ days: 1_097, hours: 5, minutes: 7, seconds: 9 });
+  });
+
+  it('always sums back to the input', () => {
+    let state = 12_345;
+    for (let i = 0; i < 500; i++) {
+      state = (state * 48_271) % 2_147_483_647;
+      const input = state * 4;
+      const parts = breakDownDuration(input);
+      expect(sumBack(parts)).toBe(input);
+      expect(parts.hours).toBeLessThan(24);
+      expect(parts.minutes).toBeLessThan(60);
+      expect(parts.seconds).toBeLessThan(60);
+    }
+    const largest = Number.MAX_SAFE_INTEGER;
+    expect(sumBack(breakDownDuration(largest))).toBe(largest);
+  });
+
+  it('truncates fractional seconds', () => {
+    expect(breakDownDuration(59.9)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 59 });
+    expect(breakDownDuration(0.9)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 0 });
+  });
+
+  it.each([-1, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+    'throws a RangeError for %s',
+    (input) => {
+      expect(() => breakDownDuration(input)).toThrow(RangeError);
+    },
+  );
 });

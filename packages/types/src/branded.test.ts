@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { asAddress, asContractId, asStroops, isAddress, isContractId, isStroops } from './branded';
+import type { ContractId } from './branded';
 
 const ACCOUNT = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
 const CONTRACT = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
@@ -62,5 +63,18 @@ describe('type guards', () => {
     expect(isAddress(CONTRACT)).toBe(false);
     expect(isContractId(CONTRACT)).toBe(true);
     expect(isContractId(ACCOUNT)).toBe(false);
+  });
+});
+
+describe('type-level ContractId branding', () => {
+  it('narrows a validated contract id to the branded ContractId type', () => {
+    const branded: ContractId = asContractId(CONTRACT);
+    expect(branded).toBe(CONTRACT);
+  });
+
+  it('keeps a cast at the call site a plain string at runtime', () => {
+    const casted = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC' as ContractId;
+    expect(casted).toBe(CONTRACT);
+    expect(isContractId(casted)).toBe(true);
   });
 });

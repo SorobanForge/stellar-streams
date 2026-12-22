@@ -118,17 +118,20 @@ describe('parseEnvironment', () => {
       expect(result.errors[0].message).toContain('does not match any known');
     });
 
-    it('should report an invalid network value', () => {
-      const env = {
-        [ENV_VARS.NETWORK]: 'invalid-network',
-      };
+    it.each(['invalid-network', 'devnet', 'futurenet', 'TESTNET', 'main-net'])(
+      'should reject the invalid network name %s',
+      (invalidNetwork) => {
+        const env = {
+          [ENV_VARS.NETWORK]: invalidNetwork,
+        };
 
-      const result = parseEnvironment(env);
+        const result = parseEnvironment(env);
 
-      expect(result.success).toBe(false);
-      expect(result.errors.some((e) => e.field === ENV_VARS.NETWORK)).toBe(true);
-      expect(result.errors[0].message).toContain('local, testnet, mainnet');
-    });
+        expect(result.success).toBe(false);
+        expect(result.errors.some((e) => e.field === ENV_VARS.NETWORK)).toBe(true);
+        expect(result.errors[0].message).toContain('local, testnet, mainnet');
+      },
+    );
   });
 
   describe('Contradictory configurations', () => {
@@ -338,6 +341,31 @@ describe('parseEnvironment', () => {
       expect(result.errors).toHaveLength(0);
       expect(result.config?.horizonUrl).toBe('http://localhost:8000');
       expect(result.config?.sorobanRpcUrl).toBe('http://localhost:8000/soroban/rpc');
+    });
+
+    it('should trim exactly one trailing slash from RPC and Horizon URLs', () => {
+      const result = parseEnvironment({
+        [ENV_VARS.NETWORK]: 'testnet',
+        [ENV_VARS.SOROBAN_RPC_URL]: `${KNOWN_NETWORKS.testnet.sorobanRpcUrl}/`,
+        [ENV_VARS.HORIZON_URL]: `${KNOWN_NETWORKS.testnet.horizonUrl}/`,
+        [ENV_VARS.NETWORK_PASSPHRASE]: KNOWN_NETWORKS.testnet.networkPassphrase,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.errors).toHaveLength(0);
+      expect(result.config?.sorobanRpcUrl).toBe(KNOWN_NETWORKS.testnet.sorobanRpcUrl);
+      expect(result.config?.horizonUrl).toBe(KNOWN_NETWORKS.testnet.horizonUrl);
+    });
+
+    it('should reject an incomplete HTTP URL as not absolute', () => {
+      const result = parseEnvironment({
+        [ENV_VARS.SOROBAN_RPC_URL]: 'http:localhost',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errors.find((e) => e.field === ENV_VARS.SOROBAN_RPC_URL)?.message).toContain(
+        ENV_VARS.SOROBAN_RPC_URL,
+      );
     });
   });
 

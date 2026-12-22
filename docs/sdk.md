@@ -172,6 +172,10 @@ try {
 
 `StreamsError` is created by `StreamsClient` when the contract returns a known `StreamError` code. The stable identifiers are the `code` values, such as `INVALID_AMOUNT`, `STREAM_NOT_FOUND`, or `NOTHING_TO_WITHDRAW`, while `contractCode` preserves the raw numeric enum value.
 
+Every stream, split and escrow code, with its number, its SDK `code` and what causes it, is in the
+[contract error code table](error-codes.md). It also marks the codes that are defined but never
+returned.
+
 ## Required environment variables
 
 ```bash

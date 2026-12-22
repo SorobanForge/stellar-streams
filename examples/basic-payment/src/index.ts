@@ -1,4 +1,5 @@
 import { StreamsClient } from '@stellar-starter-kit/sdk';
+import { asContractId } from '@stellar-starter-kit/types';
 import { formatStroopsToXlm } from '@stellar-starter-kit/utils';
 import { Keypair, TransactionBuilder } from '@stellar/stellar-sdk';
 
@@ -82,7 +83,7 @@ async function main() {
     const result = await client.createStream({
       sender: senderAddress,
       recipient: recipientAddress,
-      token: xlmTokenContract,
+      token: asContractId(xlmTokenContract),
       amount: amount,
       startTime: now,
       endTime: thirtyDaysFromNow,

@@ -42,6 +42,52 @@ const client = new StreamsClient({
 });
 ```
 
+### Reuse a Pre-fetched Source Account
+
+Pass `sourceAccount` to seed the client's account cache when the dapp or wallet has already fetched the account. This skips the first `getAccount` RPC round trip, including concurrent first calls.
+
+```typescript
+import { Account } from '@stellar/stellar-sdk';
+import { StreamsClient } from '@stellar-streams/sdk';
+
+const sourceAccount = await server.getAccount(walletAddress);
+
+const client = new StreamsClient({
+  contractId,
+  rpcUrl: 'https://soroban-testnet.stellar.org',
+  networkPassphrase: 'Test SDF Network ; September 2015',
+  publicKey: walletAddress,
+  signTransaction,
+  sourceAccount, // or { accountId: walletAddress, sequence: '42' }
+});
+
+// The client refetches only after a write, or when you explicitly invalidate it:
+client.invalidateAccount();
+```
+
+The client builds a fresh `Account` from the supplied sequence, so updating the original instance does not affect the client. The cached account is invalidated after the network accepts a write, so the next operation refetches its new sequence. Call `invalidateAccount()` when another signer has used the same account.
+
+### Waiting for a Transaction
+
+Use `waitForTransaction` to await a hash submitted elsewhere (another SDK, the CLI, or a wallet) with the same status handling, diagnostics, and timeout behavior as client writes.
+
+```typescript
+import { waitForTransaction } from '@stellar-streams/sdk';
+
+const confirmed = await waitForTransaction({
+  hash,
+  rpcUrl: 'https://soroban-testnet.stellar.org',
+  networkPassphrase: 'Test SDF Network ; September 2015',
+  pollIntervalMs: 1_000,
+  pollTimeoutMs: 30_000,
+  signal: controller.signal, // optionally cancel
+});
+
+if (confirmed.returnValue) console.log('Return value:', confirmed.returnValue);
+```
+
+It resolves once the transaction reports `SUCCESS` (carrying `returnValue` when the node provides one), rejects with contract diagnostics if it reports `FAILED`, and rejects if it is still `NOT_FOUND` after `pollTimeoutMs`.
+
 ### Create a Payment Stream
 
 ```typescript
@@ -86,7 +132,12 @@ await splits.createSplit({
   recipients: [contributorA, contributorB],
   shares: [3, 1],
 });
-await splits.distribute(splitId, walletAddress, tokenContractId, '1000000');
+await splits.distribute({
+  splitId,
+  from: walletAddress,
+  token: tokenContractId,
+  amount: '1000000',
+});
 ```
 
 ### Inspect and Withdraw
@@ -260,6 +311,25 @@ const next = await client.listStreams({ address, cursor: first.cursor, maxLedger
 
 Cursors are opaque strings; an invalid one rejects with `InvalidCursorError`.
 
+### Iterating Streams
+
+`iterateStreams` is an async generator that pages `listStreams` automatically, following the returned cursor until a page is empty, the cursor stops advancing, or `signal` aborts. It yields each matched stream once, in ledger order.
+
+```typescript
+const controller = new AbortController();
+
+for await (const stream of client.iterateStreams({
+  address,
+  maxLedgers: 500,
+  pageSize: 50,
+  signal: controller.signal,
+})) {
+  console.log(stream.id, stream.recipient);
+}
+```
+
+The first page honors `startLedger`/`endLedger`/`maxLedgers`, and later pages keep `pageSize` and `maxLedgers` while resuming from the cursor. An explicit `endLedger` is covered in that first scan, so iteration stops after it.
+
 ---
 
 ## Error Handling
@@ -275,6 +345,21 @@ try {
   if (err instanceof StreamsError) {
     console.error('Contract error code:', err.code); // e.g. 'NOTHING_TO_WITHDRAW'
     console.error('Contract numeric code:', err.contractCode); // e.g. 5
+  }
+}
+```
+
+Splits contract failures carry the same typed codes through `SplitsError`. `SPLIT_ERROR_CODES` maps every numeric code from the contract's `SplitError` enum (1-10) to its name:
+
+```typescript
+import { SplitsError, SPLIT_ERROR_CODES } from '@stellar-streams/sdk';
+
+try {
+  await splitsClient.distribute({ splitId, from, token, amount });
+} catch (err) {
+  if (err instanceof SplitsError) {
+    const name = err.contractCode === undefined ? err.code : SPLIT_ERROR_CODES[err.contractCode];
+    console.error(name, err.contractCode); // e.g. 'RecipientIndexOutOfBounds', 9
   }
 }
 ```

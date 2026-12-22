@@ -19,6 +19,7 @@ import { decodeStreamEvent } from './events.js';
 // Type-only: the SDK never imports another workspace package at runtime, so
 // its tests run in CI's `test` job straight off a checkout with no build step.
 import type {
+  ContractId,
   CreateEscrowParams,
   CreateStreamParams,
   Escrow,
@@ -125,6 +126,69 @@ export type WriteResultFor<O extends WriteOptions> = O extends { simulateOnly: t
   ? SimulationResult
   : WriteResult;
 
+/** A pre-fetched source account accepted by {@link StreamsClientOptions.sourceAccount}. */
+export type InjectedSourceAccount =
+  | Account
+  | {
+      /** Stellar account id (`G...`) of the source account. */
+      accountId: string;
+      /** Current sequence number, as a decimal string, number or bigint. */
+      sequence: string | number | bigint;
+    };
+
+/** Arguments for {@link waitForTransaction}. */
+export interface WaitForTransactionOptions {
+  /** Hash of the submitted transaction to wait for. */
+  hash: string;
+  /** Soroban RPC endpoint to poll for the transaction. */
+  rpcUrl: string;
+  /** Network passphrase the transaction was signed for. */
+  networkPassphrase: string;
+  /** Delay between confirmation polls in milliseconds. Defaults to 1s. */
+  pollIntervalMs?: number;
+  /** How long to wait for confirmation before timing out. Defaults to 30s. */
+  pollTimeoutMs?: number;
+  /** Cancels the wait; a pre-aborted signal polls nothing. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Wait for a transaction submitted elsewhere (another SDK, the CLI, or a
+ * wallet) to confirm, polling `getTransaction` with the same status handling
+ * and failure text as every client write.
+ *
+ * Resolves as soon as the transaction reports `SUCCESS`, rejects with the
+ * contract diagnostics when it reports `FAILED`, and rejects after
+ * `pollTimeoutMs` while it is still `NOT_FOUND`. A successful invoke also
+ * resolves with the contract's return value when the node reports one.
+ *
+ * @param options - Transaction hash, RPC endpoint, network passphrase and poll
+ *   timings or abort signal.
+ * @returns `{ hash }` once confirmed, plus `returnValue` when the node reports one.
+ * @throws Error when the transaction failed or polling timed out.
+ * @example
+ * ```typescript
+ * import { waitForTransaction } from '@stellar-starter-kit/sdk';
+ *
+ * const confirmed = await waitForTransaction({
+ *   hash,
+ *   rpcUrl: 'https://soroban-testnet.stellar.org',
+ *   networkPassphrase: 'Test SDF Network ; September 2015',
+ * });
+ * console.log(`confirmed ${confirmed.hash}`);
+ * ```
+ */
+export async function waitForTransaction(
+  options: WaitForTransactionOptions,
+): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
+  const transport = new SorobanRpc.Server(options.rpcUrl) as StreamsTransport;
+  return pollTransaction(transport, options.hash, {
+    pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
+    pollTimeoutMs: options.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS,
+    signal: options.signal,
+  });
+}
+
 /**
  * Options for constructing a {@link StreamsClient}: where the `stream`
  * contract lives, how to reach Soroban RPC, and which account signs writes.
@@ -186,6 +250,26 @@ export interface StreamsClientOptions {
   networkPassphrase: string;
   /** Connected account used as the source/simulation account. */
   publicKey?: string;
+  /**
+   * Pre-fetched source account, skipping the client's initial `getAccount`
+   * round trip. Accepts a `@stellar/stellar-sdk` `Account` or an account id
+   * plus its current sequence number. The value seeds the client's account
+   * cache; `invalidateAccount()` drops it and the next call fetches the account
+   * from RPC again.
+   *
+   * @example
+   * ```typescript
+   * const client = new StreamsClient({
+   *   contractId,
+   *   rpcUrl,
+   *   networkPassphrase,
+   *   publicKey: accountId,
+   *   signTransaction,
+   *   sourceAccount: new Account(accountId, '42'),
+   * });
+   * ```
+   */
+  sourceAccount?: InjectedSourceAccount;
   /** Signer provided by the wallet layer. Required for state-changing calls. */
   signTransaction?: (
     xdr: string,
@@ -662,11 +746,7 @@ export class TokenMetadataError extends Error {
   }
 }
 
-function toTokenMetadata(
-  tokenId: string,
-  rawDecimals: unknown,
-  rawSymbol: unknown,
-): TokenMetadata {
+function toTokenMetadata(tokenId: string, rawDecimals: unknown, rawSymbol: unknown): TokenMetadata {
   if (
     typeof rawDecimals !== 'number' ||
     !Number.isInteger(rawDecimals) ||
@@ -891,7 +971,7 @@ export type StreamErrorCode =
 /**
  * Stable identifiers for the splits contract's `SplitError` enum. They share
  * the numeric-code space of the `splits` contract, so they are listed
- * separately from {@link StreamErrorCode}. {@link SplitContractError.code}
+ * separately from {@link StreamErrorCode}. {@link SplitsError.code}
  * uses these names for split contract failures.
  *
  * @example
@@ -914,8 +994,11 @@ export type SplitErrorCode =
   | 'RecipientIndexOutOfBounds'
   | 'InvalidStateTransition';
 
-/** The splits contract's numeric codes, kept in sync with `SplitError`. */
-const SPLIT_ERROR_CODES: Record<number, SplitErrorCode> = {
+/**
+ * The splits contract's numeric codes, kept in sync with `SplitError`. Every
+ * discriminant in `contracts/splits/src/lib.rs` has an entry.
+ */
+export const SPLIT_ERROR_CODES: Record<number, SplitErrorCode> = {
   1: 'EmptyRecipients',
   2: 'LengthMismatch',
   3: 'InvalidShares',
@@ -1150,19 +1233,6 @@ const ESCROW_ERROR_CODES: Record<number, EscrowErrorCode> = {
   14: 'INVALID_ARBITER',
 };
 
-const SPLIT_ERROR_CODES: Record<number, SplitErrorCode> = {
-  1: 'EmptyRecipients',
-  2: 'LengthMismatch',
-  3: 'InvalidShares',
-  4: 'InvalidAmount',
-  5: 'DuplicateRecipient',
-  6: 'SplitNotFound',
-  7: 'Unauthorized',
-  8: 'ShareOverflow',
-  9: 'RecipientIndexOutOfBounds',
-  10: 'InvalidStateTransition',
-};
-
 /** The escrow counterpart of `StreamsError`; raised for `EscrowClient` failures. */
 export class EscrowError extends Error {
   /** Stable identifier for the escrow contract error, e.g. `ESCROW_NOT_FOUND`. */
@@ -1376,6 +1446,10 @@ abstract class SorobanClient {
       );
     }
     this.transport = this.rpc;
+    if (options.sourceAccount !== undefined) {
+      const injected = injectedAccount(options.sourceAccount);
+      this.account = Promise.resolve(injected);
+    }
   }
 
   /**
@@ -1771,32 +1845,15 @@ abstract class SorobanClient {
    * only truthful source for values the caller cannot predict, such as the ids
    * allocated by `create_streams`.
    */
-  private async poll(
+  private poll(
     hash: string,
     signal?: AbortSignal,
   ): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
-    const startedAt = Date.now();
-    for (;;) {
-      throwIfAborted(signal);
-      const result = await this.transport.getTransaction(hash);
-      if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
-        return { hash, returnValue: result.returnValue };
-      }
-      if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
-        throw new Error(
-          `Transaction ${hash} failed: ${describeTransactionResult(result.resultXdr)}` +
-            describeDiagnostics(result.diagnosticEventsXdr),
-        );
-      }
-      // NOT_FOUND: not yet included in a ledger.
-      const elapsed = Date.now() - startedAt;
-      if (elapsed + this.pollIntervalMs > this.pollTimeoutMs) {
-        throw new Error(
-          `Timed out waiting for transaction ${hash} after ${formatElapsed(elapsed)}; it may still land, check the hash on an explorer.`,
-        );
-      }
-      await sleep(this.pollIntervalMs, signal);
-    }
+    return pollTransaction(this.transport, hash, {
+      pollIntervalMs: this.pollIntervalMs,
+      pollTimeoutMs: this.pollTimeoutMs,
+      signal,
+    });
   }
 
   /**
@@ -1857,7 +1914,7 @@ export interface CreateStreamsParams {
   /** Account that funds every stream and signs the batch. */
   sender: string;
   /** Token contract id (`C...`) every stream locks. */
-  token: string;
+  token: ContractId;
   /** Streams to create, 1 to {@link MAX_BATCH_STREAMS} entries. */
   entries: CreateStreamsEntry[];
 }
@@ -2311,6 +2368,68 @@ export class StreamsClient extends SorobanClient {
   }
 
   /**
+   * Yield every stream matching `options` page by page. Each iteration calls
+   * {@link listStreams} with the cursor returned by the previous page, until a
+   * page has no streams, the cursor stops advancing, or `signal` aborts. The
+   * first page honors the ledger window (`startLedger`/`endLedger`/`maxLedgers`)
+   * and every page keeps `pageSize` and `maxLedgers`.
+   *
+   * @param options - Same filters as {@link listStreams}, including `signal`.
+   * @returns An async generator of matching streams in ledger order.
+   * @throws Error when any page's arguments are invalid.
+   * @throws InvalidCursorError when a cursor is not an RPC paging token.
+   * @throws StreamsError when a matched stream cannot be read.
+   * @example
+   * ```typescript
+   * const controller = new AbortController();
+   * for await (const stream of client.iterateStreams({
+   *   address,
+   *   maxLedgers: 500,
+   *   pageSize: 50,
+   *   signal: controller.signal,
+   * })) {
+   *   console.log(stream.id, stream.recipient);
+   * }
+   * ```
+   */
+  async *iterateStreams(options: ListStreamsOptions): AsyncGenerator<Stream, void, void> {
+    const signal = options.signal;
+    let cursor = options.cursor;
+    const seenCursors = new Set<string>();
+    const seenStreams = new Set<string>();
+    if (cursor !== undefined) seenCursors.add(cursor);
+    for (;;) {
+      throwIfAborted(signal);
+      const page = await this.listStreams(
+        cursor === undefined
+          ? options
+          : {
+              address: options.address,
+              cursor,
+              pageSize: options.pageSize,
+              maxLedgers: options.maxLedgers,
+              signal,
+            },
+      );
+      throwIfAborted(signal);
+      if (page.streams.length === 0) return;
+      for (const stream of page.streams) {
+        throwIfAborted(signal);
+        if (seenStreams.has(stream.id)) continue;
+        seenStreams.add(stream.id);
+        yield stream;
+      }
+      if (!page.cursor) return;
+      const repeated = seenCursors.has(page.cursor);
+      seenCursors.add(page.cursor);
+      cursor = page.cursor;
+      // An explicit endLedger is covered completely by the first listStreams
+      // scan, so later pages would move beyond the requested window.
+      if (options.endLedger !== undefined || repeated) return;
+    }
+  }
+
+  /**
    * Reads `decimals` and `symbol` from a token contract. Works for any SEP-41
    * token: the native XLM SAC, an issued asset's SAC (see {@link assetContractId}),
    * or a custom Soroban token. Results are cached per contract id.
@@ -2350,7 +2469,7 @@ export class StreamsClient extends SorobanClient {
     else this.tokens.delete(tokenId);
   }
 
-  async getTokenMetadata(tokenId: string): Promise<TokenMetadata> {
+  async getTokenMetadata(tokenId: ContractId): Promise<TokenMetadata> {
     assertTokenId(tokenId);
     let pending = this.tokens.get(tokenId);
     if (!pending) {
@@ -2872,96 +2991,18 @@ export interface CreateSplitParams {
   shares: readonly number[];
 }
 
-/** A typed client for the splits contract. */
-export class SplitsClient extends SorobanClient {
-  protected readonly errorCodes: Record<number, string> = SPLIT_ERROR_CODES;
-
-  protected newContractError(message: string, contractCode: number | undefined): Error {
-    return new SplitContractError(message, contractCode);
-  }
-
-  async getSplit(id: bigint | number | string): Promise<Split | null> {
-    const raw = await this.simulate('get_split', nativeToScVal(BigInt(id), { type: 'u64' }));
-    return raw === null ? null : normalizeSplit(raw);
-  }
-
-  async nextSplitId(): Promise<bigint> {
-    return (await this.simulate('next_split_id')) as bigint;
-  }
-
-  /** Pull tokens from `from` and distribute them according to the saved shares. */
-  async distribute<O extends WriteOptions = WriteOptions>(
-    id: bigint | number | string,
-    from: string,
-    token: string,
-    amount: bigint | number | string,
-    opts: O = {} as O,
-  ): Promise<WriteResultFor<O>> {
-    assertAddress(from, 'sender');
-    assertTokenId(token);
-    const value = parseAmount(amount.toString());
-    return this.invoke(
-      'distribute',
-      [
-        nativeToScVal(BigInt(id), { type: 'u64' }),
-        addressToScVal(from),
-        addressToScVal(token),
-        nativeToScVal(value, { type: 'i128' }),
-      ],
-      opts,
-    );
-  }
-
-  /**
-   * Create a split after validating the complete configuration locally.
-   * Invalid vectors throw `SplitInputError` before simulation, wallet access,
-   * or any other RPC call.
-   */
-  async createSplit<O extends WriteOptions = WriteOptions>(
-    params: CreateSplitParams,
-    opts: O = {} as O,
-  ): Promise<WriteResultFor<O>> {
-    const { creator, recipients, shares } = params;
-    assertAddress(creator, 'creator');
-    if (recipients.length === 0) {
-      throw new SplitInputError('EMPTY_RECIPIENTS', 'At least one split recipient is required.');
-    }
-    if (recipients.length !== shares.length) {
-      throw new SplitInputError('LENGTH_MISMATCH', 'Recipients and shares must have equal length.');
-    }
-    const seen = new Set<string>();
-    let totalShares = 0n;
-    for (const recipient of recipients) {
-      assertAddress(recipient, 'recipient');
-      if (seen.has(recipient)) {
-        throw new SplitInputError(
-          'DUPLICATE_RECIPIENT',
-          `Duplicate split recipient: ${recipient}.`,
-        );
-      }
-      seen.add(recipient);
-    }
-    for (const share of shares) {
-      if (!Number.isInteger(share) || share <= 0 || share > 0xffff_ffff) {
-        throw new SplitInputError(
-          'INVALID_SHARES',
-          'Every split share must be a positive u32 integer.',
-        );
-      }
-      totalShares += BigInt(share);
-      if (totalShares > 0xffff_ffffn) {
-        throw new SplitInputError('SHARE_OVERFLOW', 'The sum of split shares must fit in a u32.');
-      }
-    }
-    return this.invoke(
-      'create_split',
-      [
-        addressToScVal(creator),
-        xdr.ScVal.scvVec(recipients.map(addressToScVal)),
-        nativeToScVal([...shares], { type: ['u32'] }),
-      ],
-      opts,
-    );
+export class SplitInputError extends Error {
+  constructor(
+    public readonly code:
+      | 'EMPTY_RECIPIENTS'
+      | 'LENGTH_MISMATCH'
+      | 'DUPLICATE_RECIPIENT'
+      | 'INVALID_SHARES'
+      | 'SHARE_OVERFLOW',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SplitInputError';
   }
 }
 
@@ -2978,6 +3019,18 @@ export interface EscrowMilestones {
  * simulate against Soroban RPC, writes run through the same pre-flight, sign,
  * submit, and poll pipeline (and accept an `AbortSignal`).
  */
+/** Arguments for {@link EscrowClient.listRecentEscrowIds}. */
+export interface ListRecentEscrowIdsOptions {
+  /** Most ids to return, newest first. Defaults to 20. */
+  limit?: number;
+  /** Ledgers scanned back from the tip. Defaults to {@link DEFAULT_EVENT_LOOKBACK_LEDGERS}. */
+  maxLedgers?: number;
+  /** Events per RPC page. Defaults to {@link DEFAULT_EVENT_PAGE_SIZE}. */
+  pageSize?: number;
+  /** Aborts the scan between RPC pages. */
+  signal?: AbortSignal;
+}
+
 export class EscrowClient extends SorobanClient {
   protected readonly errorCodes = ESCROW_ERROR_CODES;
 
@@ -3004,6 +3057,65 @@ export class EscrowClient extends SorobanClient {
    * const created = await client.getEscrow(nextId);
    * ```
    */
+  /**
+   * Ids of recently created escrows, newest first, read from the contract's
+   * `("escrow", "created", id)` events.
+   *
+   * Like {@link StreamsClient.listStreams} this only sees the node's retained
+   * event window, so an empty result means "nothing created in the scanned
+   * range". Load each id with {@link EscrowClient.getEscrow} for its status.
+   */
+  async listRecentEscrowIds(options: ListRecentEscrowIdsOptions = {}): Promise<bigint[]> {
+    const limit = options.limit ?? 20;
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new Error(`limit must be a positive integer, got: ${limit}.`);
+    }
+    const maxLedgers = options.maxLedgers ?? DEFAULT_EVENT_LOOKBACK_LEDGERS;
+    if (!Number.isInteger(maxLedgers) || maxLedgers < 1) {
+      throw new Error(`maxLedgers must be a positive integer, got: ${maxLedgers}.`);
+    }
+    const pageSize = options.pageSize ?? DEFAULT_EVENT_PAGE_SIZE;
+    const { signal } = options;
+
+    const { sequence } = await this.transport.getLatestLedger();
+    throwIfAborted(signal);
+    const filters = [
+      {
+        type: 'contract' as const,
+        contractIds: [this.contract.contractId()],
+        topics: [[topicSymbol('escrow'), topicSymbol('created'), ANY_TOPIC]],
+      },
+    ];
+
+    const ids: bigint[] = [];
+    const seen = new Set<string>();
+    const scanned = new Set<string>();
+    let page = await this.transport.getEvents({
+      filters,
+      startLedger: Math.max(1, sequence - maxLedgers),
+      endLedger: sequence,
+      limit: pageSize,
+    });
+    for (;;) {
+      throwIfAborted(signal);
+      const fresh = page.events.filter((event) => !event.id || !scanned.has(event.id));
+      if (page.events.length > 0 && fresh.length === 0) break;
+      for (const event of fresh) {
+        if (event.id) scanned.add(event.id);
+        const topic = event.topic[2];
+        if (!topic) continue;
+        const id = BigInt(scValToNative(topic) as bigint | number);
+        const key = id.toString();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        ids.push(id);
+      }
+      if (page.events.length < pageSize || !page.cursor) break;
+      page = await this.transport.getEvents({ filters, cursor: page.cursor, limit: pageSize });
+    }
+    return ids.reverse().slice(0, limit);
+  }
+
   async nextEscrowId(): Promise<bigint> {
     return (await this.simulate('next_escrow_id')) as bigint;
   }
@@ -3274,6 +3386,62 @@ export class SplitsClient extends SorobanClient {
     return new SplitsError(message, contractCode);
   }
 
+  async nextSplitId(): Promise<bigint> {
+    return (await this.simulate('next_split_id')) as bigint;
+  }
+
+  /**
+   * Create a split after validating the complete configuration locally.
+   * Invalid vectors throw `SplitInputError` before simulation, wallet access,
+   * or any other RPC call.
+   */
+  async createSplit<O extends WriteOptions = WriteOptions>(
+    params: CreateSplitParams,
+    opts: O = {} as O,
+  ): Promise<WriteResultFor<O>> {
+    const { creator, recipients, shares } = params;
+    assertAddress(creator, 'creator');
+    if (recipients.length === 0) {
+      throw new SplitInputError('EMPTY_RECIPIENTS', 'At least one split recipient is required.');
+    }
+    if (recipients.length !== shares.length) {
+      throw new SplitInputError('LENGTH_MISMATCH', 'Recipients and shares must have equal length.');
+    }
+    const seen = new Set<string>();
+    let totalShares = 0n;
+    for (const recipient of recipients) {
+      assertAddress(recipient, 'recipient');
+      if (seen.has(recipient)) {
+        throw new SplitInputError(
+          'DUPLICATE_RECIPIENT',
+          `Duplicate split recipient: ${recipient}.`,
+        );
+      }
+      seen.add(recipient);
+    }
+    for (const share of shares) {
+      if (!Number.isInteger(share) || share <= 0 || share > 0xffff_ffff) {
+        throw new SplitInputError(
+          'INVALID_SHARES',
+          'Every split share must be a positive u32 integer.',
+        );
+      }
+      totalShares += BigInt(share);
+      if (totalShares > 0xffff_ffffn) {
+        throw new SplitInputError('SHARE_OVERFLOW', 'The sum of split shares must fit in a u32.');
+      }
+    }
+    return this.invoke(
+      'create_split',
+      [
+        addressToScVal(creator),
+        xdr.ScVal.scvVec(recipients.map(addressToScVal)),
+        nativeToScVal([...shares], { type: ['u32'] }),
+      ],
+      opts,
+    );
+  }
+
   /**
    * Fetch a split by id and normalize the contract struct into the camelCase
    * `Split` shape (`id` and u64 fields become decimal strings).
@@ -3433,7 +3601,7 @@ function assertTokenId(tokenId: string): void {
 
 function assertAddress(
   address: string,
-  field: 'sender' | 'recipient' | 'newRecipient' | 'from',
+  field: 'sender' | 'recipient' | 'newRecipient' | 'from' | 'creator',
 ): void {
   if (!StrKey.isValidEd25519PublicKey(address) && !StrKey.isValidContract(address)) {
     throw new Error(
@@ -3473,7 +3641,7 @@ function parseAmount(amount: string): bigint {
   try {
     value = BigInt(amount);
   } catch {
-    throw new Error(`Invalid amount: ${amount}. Expected a decimal integer string.`);
+    throw new TypeError(`Invalid amount: ${amount}. Expected a decimal integer string.`);
   }
   if (value < I128_MIN || value > I128_MAX) {
     throw new Error(`Invalid amount: ${amount}. Must fit in a signed 128-bit integer.`);
@@ -3576,6 +3744,54 @@ function createdStreamId(event: SorobanRpc.Api.EventResponse, address: string): 
 
 function addressToScVal(address: string): xdr.ScVal {
   return new Address(address).toScVal();
+}
+
+/** Builds a fresh account from a pre-fetched {@link InjectedSourceAccount}. */
+function injectedAccount(source: InjectedSourceAccount): Account {
+  if (source instanceof Account) {
+    return new Account(source.accountId(), source.sequenceNumber());
+  }
+  return new Account(source.accountId, String(source.sequence));
+}
+
+/** Options for the shared transaction confirmation poll. */
+interface PollTransactionOptions {
+  pollIntervalMs: number;
+  pollTimeoutMs: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Polls `getTransaction` until the transaction succeeds, fails, or times out.
+ * Shared by every write pipeline and the standalone {@link waitForTransaction}.
+ */
+async function pollTransaction(
+  transport: Pick<StreamsTransport, 'getTransaction'>,
+  hash: string,
+  { pollIntervalMs, pollTimeoutMs, signal }: PollTransactionOptions,
+): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
+  const startedAt = Date.now();
+  for (;;) {
+    throwIfAborted(signal);
+    const result = await transport.getTransaction(hash);
+    if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
+      return { hash, returnValue: result.returnValue };
+    }
+    if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
+      throw new Error(
+        `Transaction ${hash} failed: ${describeTransactionResult(result.resultXdr)}` +
+          describeDiagnostics(result.diagnosticEventsXdr),
+      );
+    }
+    // NOT_FOUND: not yet included in a ledger.
+    const elapsed = Date.now() - startedAt;
+    if (elapsed + pollIntervalMs > pollTimeoutMs) {
+      throw new Error(
+        `Timed out waiting for transaction ${hash} after ${formatElapsed(elapsed)}; it may still land, check the hash on an explorer.`,
+      );
+    }
+    await sleep(pollIntervalMs, signal);
+  }
 }
 
 function formatElapsed(ms: number): string {
