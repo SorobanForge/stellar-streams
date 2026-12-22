@@ -3,8 +3,10 @@ resolver = "2"
 
 members = [
     "escrow",
-    "stream",
+    "intent",
     "splits",
+    "stream",
+    "tests/cross-contract",
     "version",
 ]
 
