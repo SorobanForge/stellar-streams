@@ -26,6 +26,8 @@ export * from './token-metadata.js';
 // `useEscrow.ts` repeats the `EscrowId` type, so its names are re-exported
 // explicitly to keep the barrel free of ambiguous star exports.
 export { isEscrowFinal, useEscrow } from './useEscrow.js';
+export { useStreamConfig } from './useStreamConfig.js';
+export type { UseStreamConfigOptions, UseStreamConfigResult } from './useStreamConfig.js';
 export type { UseEscrowOptions, UseEscrowResult } from './useEscrow.js';
 export type { MutationOptions, MutationResult, MutationStatus } from './mutation.js';
 
@@ -314,102 +316,6 @@ export function useStream(
   return { stream, claimable, loading, error, isStale, isPolling, lastUpdatedAt, refresh };
 }
 
-export interface UseStreamConfigOptions {
-  /** Extra fetch attempts after the first failure. Defaults to `2`. */
-  retries?: number;
-  /** Delay before the first retry. Each further attempt doubles it. Defaults to `500`. */
-  retryDelayMs?: number;
-  /** Upper bound for the backoff delay. Defaults to `8000`. */
-  maxRetryDelayMs?: number;
-}
-
-export interface UseStreamConfigResult {
-  /** Protocol config, or `null` before the first load or on an uninitialized contract. */
-  config: StreamConfig | null;
-  loading: boolean;
-  error: string | null;
-  refresh: () => Promise<void>;
-}
-
-/**
- * Loads the protocol configuration (admin, treasury and fee) from a
- * `StreamsClient`, re-fetching whenever the client changes and exposing a
- * `refresh`.
- *
- * An uninitialized contract resolves to `config === null` with no error.
- * Concurrent mounts for the same client share one in-flight `getConfig` call
- * through the request cache; `refresh()` bypasses that cache and always
- * performs a fresh read.
- */
-export function useStreamConfig(
-  client: StreamsClient | null,
-  options: UseStreamConfigOptions = {},
-): UseStreamConfigResult {
-  const retries = options.retries ?? DEFAULT_RETRIES;
-  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
-  const maxRetryDelayMs = options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
-
-  const [config, setConfig] = useState<StreamConfig | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const mounted = useRef(true);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const load = useCallback(
-    async (bypassCache: boolean) => {
-      if (!client) {
-        setConfig(null);
-        setError(null);
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setError(null);
-      try {
-        for (let attempt = 0; ; attempt += 1) {
-          try {
-            const readConfig = () => client.getConfig();
-            const request = bypassCache
-              ? readConfig()
-              : dedupeRequest(client, 'config', readConfig);
-            const nextConfig = await request;
-            if (!mounted.current) return;
-            setConfig(nextConfig);
-            setError(null);
-            return;
-          } catch (err) {
-            if (!mounted.current) return;
-            if (attempt >= retries) {
-              setError(err instanceof Error ? err.message : 'Failed to load stream config');
-              return;
-            }
-            await sleep(Math.min(retryDelayMs * 2 ** attempt, maxRetryDelayMs));
-            if (!mounted.current) return;
-          }
-        }
-      } finally {
-        if (mounted.current) setLoading(false);
-      }
-    },
-    [client, retries, retryDelayMs, maxRetryDelayMs],
-  );
-
-  /** Manual refresh: always bypasses the in-flight cache. */
-  const refresh = useCallback(() => load(true), [load]);
-
-  useEffect(() => {
-    void load(false);
-  }, [load]);
-
-  return { config, loading, error, refresh };
-}
-
 export type StreamMutationOptions = MutationOptions;
 export type StreamMutationResult<TArgs extends unknown[]> = MutationResult<TArgs>;
 
@@ -569,21 +475,31 @@ export function useWithdrawStream(
 export function useCancelStream(
   client: StreamsClient | null,
   options: StreamMutationOptions = {},
-): StreamMutationResult<[StreamId]> {
-  const run = useCallback(async (streams: StreamsClient, id: StreamId) => {
-    const key = String(id);
-    const opId = pushOptimistic(streams, key, () => ({ cancelled: true }));
-    try {
-      const result = await streams.cancel(id);
-      settleOptimistic(streams, key, opId);
-      void notifyOptimisticRefresh(streams, key);
-      return result;
-    } catch (err) {
-      rollbackOptimistic(streams, key, opId);
-      throw err;
-    }
-  }, []);
-  return useContractMutation<StreamsClient, [StreamId]>(client, run, options);
+): StreamMutationResult<[StreamId, controlOptions?: StreamControlOptions]> {
+  const run = useCallback(
+    async (streams: StreamsClient, id: StreamId, controlOptions?: StreamControlOptions) => {
+      const key = String(id);
+      const opId = pushOptimistic(streams, key, () => ({ cancelled: true }));
+      try {
+        // `controlOptions.signal` aborts the wallet prompt, submission and poll.
+        const result = controlOptions
+          ? await streams.cancel(id, controlOptions)
+          : await streams.cancel(id);
+        settleOptimistic(streams, key, opId);
+        void notifyOptimisticRefresh(streams, key);
+        return result;
+      } catch (err) {
+        rollbackOptimistic(streams, key, opId);
+        throw err;
+      }
+    },
+    [],
+  );
+  return useContractMutation<StreamsClient, [StreamId, controlOptions?: StreamControlOptions]>(
+    client,
+    run,
+    options,
+  );
 }
 
 /** A stream total accepted by `reduce_stream`, in the token's smallest unit. */

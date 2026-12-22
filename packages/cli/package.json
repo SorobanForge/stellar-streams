@@ -30,6 +30,7 @@
   "dependencies": {
     "@stellar-starter-kit/config": "workspace:*",
     "@stellar-starter-kit/sdk": "workspace:*",
+    "@stellar-starter-kit/types": "workspace:*",
     "@stellar/stellar-sdk": "^17.4.0"
   },
   "devDependencies": {

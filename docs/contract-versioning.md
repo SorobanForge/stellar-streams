@@ -62,4 +62,3 @@ storage or outstanding token balances from the old instance.
 - [ ] Update client configuration and publish the compatible SDK.
 - [ ] Monitor both deployments until old records are settled or otherwise
       handled, then document the retirement plan.
-

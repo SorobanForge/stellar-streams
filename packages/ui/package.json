@@ -17,9 +17,9 @@
     "@stellar-starter-kit/contracts": "workspace:*",
     "@stellar-starter-kit/types": "workspace:*",
     "clsx": "^2.1.1",
-    "tailwind-merge": "^3.7.1",
-    "lucide-react": "^0.395.0",
-    "framer-motion": "^14.14.0"
+    "tailwind-merge": "^3.7.3",
+    "lucide-react": "^1.94.0",
+    "framer-motion": "^15.0.3"
   },
   "peerDependencies": {
     "next": ">=15.0.0",

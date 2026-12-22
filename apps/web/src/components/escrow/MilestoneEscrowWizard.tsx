@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { Alert, Button, Card, Input } from '@stellar-starter-kit/ui';
 import type { EscrowClient } from '@stellar-starter-kit/sdk';
-import { normalizeEscrowSchedule } from '@stellar-starter-kit/types';
+import { normalizeEscrowSchedule, type ContractId } from '@stellar-starter-kit/types';
 import {
   MAX_MILESTONES,
   MIN_MILESTONES,
@@ -207,7 +207,7 @@ export function MilestoneEscrowWizard({
         payer: activeAddress,
         payee: details.recipient.trim(),
         arbiter: details.arbiter.trim(),
-        token: tokenContractId,
+        token: tokenContractId as ContractId,
         amount: escrowAmount.toString(),
         deadline: String(deadline),
         milestoneAmounts: schedule.amounts,

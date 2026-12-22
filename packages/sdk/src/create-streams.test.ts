@@ -13,6 +13,7 @@ import {
   simulationSuccess,
   txResponse,
 } from './test-helpers';
+import type { ContractId } from '@stellar-starter-kit/types';
 import type { CreateStreamsEntry, CreateStreamsParams } from './index.js';
 
 const { GetTransactionStatus } = SorobanRpc.Api;
@@ -33,7 +34,7 @@ function validEntry(overrides: Partial<CreateStreamsEntry> = {}): CreateStreamsE
 function validParams(overrides: Partial<CreateStreamsParams> = {}): CreateStreamsParams {
   return {
     sender: PUBLIC_KEY,
-    token: CONTRACT_ID,
+    token: CONTRACT_ID as ContractId,
     entries: [validEntry(), validEntry()],
     ...overrides,
   };
@@ -89,9 +90,9 @@ describe('createStreams input validation', () => {
     await expect(
       makeClient().createStreams(validParams({ sender: 'not-an-address' })),
     ).rejects.toThrow('Invalid sender');
-    await expect(makeClient().createStreams(validParams({ token: PUBLIC_KEY }))).rejects.toThrow(
-      'Invalid token contract id',
-    );
+    await expect(
+      makeClient().createStreams(validParams({ token: PUBLIC_KEY as ContractId })),
+    ).rejects.toThrow('Invalid token contract id');
     expect(rpc.calls()).toBe(0);
   });
 

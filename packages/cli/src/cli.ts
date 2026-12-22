@@ -7,12 +7,25 @@ import {
   type SimulationResult,
   type WriteResult,
 } from '@stellar-starter-kit/sdk';
-import { resolveContractId, resolveNetwork, resolveSecretKey } from './config.js';
-import { assertSchedule, jsonReplacer, parseAmount, parseTimestamp } from './format.js';
-
+import {
+  resolveContractId,
+  resolveNetwork,
+  resolveNetworkName,
+  resolveOptionalContractId,
+  resolveSecretKey,
+  UsageError,
+} from './config.js';
+import {
+  assertSchedule,
+  formatResolvedConfig,
+  jsonReplacer,
+  parseAmount,
+  parseTimestamp,
+} from './format.js';
 const USAGE = `Usage: streams <command> [options]
 
 Commands:
+  config [--json] [options]
   create --recipient <G...> --amount <base units> --end <time> [options]
   show <stream-id> [options]
   withdraw <stream-id> [options]
@@ -23,6 +36,7 @@ Options:
   --contract-id <C...>               Stream contract id (default: $STREAMS_CONTRACT_ID)
   --secret-key <S...>                Signing key (default: $STREAMS_SECRET_KEY)
   --dry-run                          Simulate and print the transaction without submitting
+  --json                             Print config as JSON (config command only)
   -h, --help                         Show this help
 
 create options:
@@ -36,6 +50,8 @@ create options:
   --reference <text>    Optional external reference
 
 Examples:
+  streams config
+  streams config --json
   STREAMS_CONTRACT_ID=C... STREAMS_SECRET_KEY=S... streams create \\
     --recipient G... --amount 10000000 --end 2026-12-31T00:00:00Z
   streams show 1 --network testnet
@@ -49,6 +65,7 @@ const OPTIONS = {
   'contract-id': { type: 'string' },
   'secret-key': { type: 'string' },
   'dry-run': { type: 'boolean' },
+  json: { type: 'boolean' },
   recipient: { type: 'string' },
   amount: { type: 'string' },
   start: { type: 'string' },
@@ -82,15 +99,41 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 
   try {
     const [command, ...args] = parsed.positionals;
+    if (values.json && command !== 'config') {
+      throw new UsageError('--json is only supported by the config command.');
+    }
+    if (command === 'config') return config(values, args);
     if (command === 'create') return await create(values);
     if (command === 'show') return await show(values, requireStreamId(args));
     if (command === 'withdraw') return await withdraw(values, requireStreamId(args));
     if (command === 'cancel') return await cancel(values, requireStreamId(args));
-    throw new Error(`Unknown command "${command}". Run "streams --help" for usage.`);
+    throw new UsageError(`Unknown command "${command}". Run "streams --help" for usage.`);
   } catch (error) {
     console.error(`streams: ${error instanceof Error ? error.message : String(error)}`);
-    return 1;
+    return error instanceof UsageError ? 2 : 1;
   }
+}
+
+function config(values: CliValues, args: string[]): number {
+  if (args.length > 0) {
+    throw new UsageError('The config command does not accept positional arguments.');
+  }
+
+  const network = resolveNetwork(resolveNetworkName(values.network));
+  const resolved = {
+    network: network.network,
+    networkPassphrase: network.networkPassphrase,
+    rpcUrl: network.sorobanRpcUrl,
+    contractIds: {
+      stream: resolveOptionalContractId(values['contract-id']) ?? null,
+      token: resolveContractId(
+        values.token ?? assetContractId('native', network.networkPassphrase),
+      ),
+    },
+  };
+
+  console.log(formatResolvedConfig(resolved, values.json === true));
+  return 0;
 }
 
 async function create(values: CliValues): Promise<number> {
@@ -109,7 +152,7 @@ async function create(values: CliValues): Promise<number> {
     {
       sender: keypair.publicKey(),
       recipient,
-      token: values.token ?? assetContractId('native', networkPassphrase),
+      token: resolveContractId(values.token ?? assetContractId('native', networkPassphrase)),
       amount: parseAmount(requireOption(values.amount, '--amount')),
       startTime,
       endTime,
@@ -158,7 +201,7 @@ function connect(values: CliValues): {
   networkPassphrase: string;
   dryRun: boolean;
 } {
-  const network = resolveNetwork(values.network ?? 'testnet');
+  const network = resolveNetwork(resolveNetworkName(values.network));
   const keypair = Keypair.fromSecret(resolveSecretKey(values['secret-key']));
   const client = new StreamsClient({
     contractId: resolveContractId(values['contract-id']),

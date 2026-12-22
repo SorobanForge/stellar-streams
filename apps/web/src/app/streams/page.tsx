@@ -48,7 +48,12 @@ import {
   useTopUpStream,
   useWithdrawStream,
 } from '@stellar-starter-kit/hooks';
-import { getStreamMetrics, type Stream } from '@stellar-starter-kit/types';
+import {
+  asContractId,
+  getStreamMetrics,
+  type ContractId,
+  type Stream,
+} from '@stellar-starter-kit/types';
 import {
   formatAddress,
   parseTokenAmount,
@@ -305,7 +310,7 @@ export function StreamsDashboard({
         setStream(found);
         setContractClaimable(await client.claimable(id).catch(() => 0n));
         // Amounts are in the token's smallest unit; read its decimals to display them.
-        setStreamToken(await client.getTokenMetadata(found.token).catch(() => null));
+        setStreamToken(await client.getTokenMetadata(asContractId(found.token)).catch(() => null));
         // Fetch protocol config for feeBps
         const config = await client.getConfig().catch(() => null);
         setFeeBps(config ? config.feeBps : 0);
@@ -460,29 +465,83 @@ export function StreamsDashboard({
     topUpStream.status === 'pending' ||
     reduceStream.status === 'pending';
 
+  const [reviewAction, setReviewAction] = useState<
+    | {
+        type: 'create';
+        recipient: string;
+        amount: string;
+        token: string;
+        startTime: number;
+        endTime: number;
+        cliffTime: number;
+        decimals: number;
+      }
+    | {
+        type: 'withdraw';
+        streamId: string;
+        recipient: string;
+        amount: string;
+        gross: string;
+        fee: string;
+      }
+    | { type: 'cancel'; streamId: string; recipient: string; amount: string }
+    | null
+  >(null);
+  const reviewInFlight = useRef(false);
+
   const runWithdraw = () => {
     if (!stream) return;
-    void withdrawStream.mutate(stream.id);
+    setReviewAction({
+      type: 'withdraw',
+      streamId: stream.id,
+      recipient: stream.recipient,
+      amount: formatAmount(netAmount),
+      gross: formatAmount(claimable),
+      fee: formatAmount(feeAmount),
+    });
   };
-
-  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
-  const cancelRequestInFlight = useRef(false);
 
   const runCancel = () => {
     if (!stream) return;
-    setCancelDialogOpen(true);
+    setReviewAction({
+      type: 'cancel',
+      streamId: stream.id,
+      recipient: stream.sender,
+      amount: formatAmount(
+        BigInt(stream.totalAmount) > BigInt(stream.withdrawn) + claimable
+          ? BigInt(stream.totalAmount) - BigInt(stream.withdrawn) - claimable
+          : 0n,
+      ),
+    });
   };
 
-  // The ref guard blocks a second submit before React re-renders the pending
-  // state, so a double click can never send two cancel transactions.
-  const confirmCancel = async () => {
-    if (!stream || cancelRequestInFlight.current) return;
-    cancelRequestInFlight.current = true;
+  const confirmReviewAction = async () => {
+    if (!reviewAction || reviewInFlight.current) return;
+    reviewInFlight.current = true;
     try {
-      await cancelStream.mutate(stream.id);
+      let result: { hash: string } | null = null;
+      if (reviewAction.type === 'create') {
+        if (!activeAddress) {
+          notify('error', 'Connect a wallet to create a stream.');
+          return;
+        }
+        result = await createStream.mutate({
+          sender: activeAddress as ContractId,
+          recipient: reviewAction.recipient as ContractId,
+          token: reviewAction.token as ContractId,
+          amount: parseTokenAmount(reviewAction.amount, reviewAction.decimals).toString(),
+          startTime: reviewAction.startTime,
+          endTime: reviewAction.endTime,
+          cliffTime: reviewAction.cliffTime,
+        });
+      } else if (reviewAction.type === 'withdraw') {
+        result = await withdrawStream.mutate(reviewAction.streamId);
+      } else {
+        result = await cancelStream.mutate(reviewAction.streamId);
+      }
+      if (result) setReviewAction(null);
     } finally {
-      cancelRequestInFlight.current = false;
-      setCancelDialogOpen(false);
+      reviewInFlight.current = false;
     }
   };
 
@@ -529,19 +588,18 @@ export function StreamsDashboard({
         return;
       }
 
-      const { decimals } = await client.getTokenMetadata(token.trim());
-      await createStream.mutate({
-        sender: activeAddress,
-        recipient,
-        token: token.trim(),
-        amount: parseTokenAmount(amount, decimals).toString(),
+      const { decimals } = await client.getTokenMetadata(token.trim() as ContractId);
+      setReviewAction({
+        type: 'create',
+        recipient: recipient.trim(),
+        token: token.trim() as ContractId,
+        amount: amount.trim(),
         startTime,
         endTime,
         cliffTime,
+        decimals,
       });
     } catch (err) {
-      // Reading the token metadata can fail before the mutation is submitted;
-      // the hook reports submission failures through its own `onError`.
       notify('error', err instanceof Error ? err.message : 'Failed to create stream.');
     }
   };
@@ -1378,34 +1436,125 @@ export function StreamsDashboard({
       <Footer />
 
       <Modal
-        open={cancelDialogOpen}
+        open={reviewAction !== null}
         onOpenChange={(open) => {
-          if (!open && cancelStream.status === 'pending') return;
-          setCancelDialogOpen(open);
+          if (
+            !open &&
+            (createStream.status === 'pending' ||
+              withdrawStream.status === 'pending' ||
+              cancelStream.status === 'pending')
+          )
+            return;
+          if (!open) setReviewAction(null);
         }}
-        title="Cancel stream?"
+        title={
+          reviewAction?.type === 'create'
+            ? 'Review stream creation'
+            : reviewAction?.type === 'withdraw'
+              ? 'Review withdrawal'
+              : 'Cancel stream'
+        }
       >
-        <p className="text-muted-foreground text-sm leading-relaxed">
-          Cancel stream <span className="text-foreground font-mono">#{stream?.id}</span>? The
-          unvested balance goes back to the sender immediately. This cannot be undone.
-        </p>
-        <div className="mt-6 flex flex-wrap justify-end gap-3">
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => setCancelDialogOpen(false)}
-            disabled={cancelStream.status === 'pending'}
-          >
-            Keep stream
-          </Button>
-          <Button
-            type="button"
-            onClick={() => void confirmCancel()}
-            loading={cancelStream.status === 'pending'}
-          >
-            Confirm cancel
-          </Button>
-        </div>
+        {reviewAction && (
+          <div className="space-y-4">
+            <p className="text-muted-foreground text-sm leading-relaxed">
+              Review the transaction details before sending it to your wallet.
+            </p>
+            <dl className="divide-border border-border divide-y rounded-xl border text-sm">
+              <div className="flex items-start justify-between gap-4 px-4 py-3">
+                <dt className="text-muted-foreground">Operation</dt>
+                <dd className="text-foreground font-medium">
+                  {reviewAction.type === 'create'
+                    ? 'Create stream'
+                    : reviewAction.type === 'withdraw'
+                      ? 'Withdraw'
+                      : 'Cancel stream'}
+                </dd>
+              </div>
+              {'streamId' in reviewAction && (
+                <div className="flex items-start justify-between gap-4 px-4 py-3">
+                  <dt className="text-muted-foreground">Stream ID</dt>
+                  <dd className="text-foreground font-mono">#{reviewAction.streamId}</dd>
+                </div>
+              )}
+              <div className="flex items-start justify-between gap-4 px-4 py-3">
+                <dt className="text-muted-foreground">
+                  {reviewAction.type === 'cancel' ? 'Returned to' : 'Recipient'}
+                </dt>
+                <dd className="text-foreground flex items-center gap-2 font-mono text-xs">
+                  <span>{formatAddress(reviewAction.recipient, 6)}</span>
+                  <CopyButton value={reviewAction.recipient} label="recipient address" />
+                </dd>
+              </div>
+              <div className="flex items-start justify-between gap-4 px-4 py-3">
+                <dt className="text-muted-foreground">Amount</dt>
+                <dd className="text-foreground font-medium">{reviewAction.amount}</dd>
+              </div>
+              {reviewAction.type === 'withdraw' && (
+                <>
+                  <div className="flex items-start justify-between gap-4 px-4 py-3">
+                    <dt className="text-muted-foreground">Protocol fee</dt>
+                    <dd className="text-foreground">{reviewAction.fee}</dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-4 px-4 py-3">
+                    <dt className="text-muted-foreground">Gross claimable</dt>
+                    <dd className="text-foreground">{reviewAction.gross}</dd>
+                  </div>
+                </>
+              )}
+              {reviewAction.type === 'create' && (
+                <>
+                  <div className="flex items-start justify-between gap-4 px-4 py-3">
+                    <dt className="text-muted-foreground">Token</dt>
+                    <dd className="text-foreground flex items-center gap-2 font-mono text-xs">
+                      <span>{formatAddress(reviewAction.token, 6)}</span>
+                      <CopyButton value={reviewAction.token} label="token contract" />
+                    </dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-4 px-4 py-3">
+                    <dt className="text-muted-foreground">Schedule</dt>
+                    <dd className="text-foreground text-right text-xs">
+                      <div>Start: {new Date(reviewAction.startTime * 1000).toLocaleString()}</div>
+                      <div>Cliff: {new Date(reviewAction.cliffTime * 1000).toLocaleString()}</div>
+                      <div>End: {new Date(reviewAction.endTime * 1000).toLocaleString()}</div>
+                    </dd>
+                  </div>
+                </>
+              )}
+              <div className="flex items-start justify-between gap-4 px-4 py-3">
+                <dt className="text-muted-foreground">Network fee</dt>
+                <dd className="text-foreground text-right text-xs">
+                  Estimated in wallet before signing
+                </dd>
+              </div>
+            </dl>
+            <div className="flex flex-wrap justify-end gap-3">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setReviewAction(null)}
+                disabled={
+                  createStream.status === 'pending' ||
+                  withdrawStream.status === 'pending' ||
+                  cancelStream.status === 'pending'
+                }
+              >
+                {reviewAction.type === 'cancel' ? 'Keep stream' : 'Cancel'}
+              </Button>
+              <Button
+                type="button"
+                onClick={() => void confirmReviewAction()}
+                loading={
+                  createStream.status === 'pending' ||
+                  withdrawStream.status === 'pending' ||
+                  cancelStream.status === 'pending'
+                }
+              >
+                {reviewAction.type === 'cancel' ? 'Confirm cancel' : 'Send to wallet'}
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

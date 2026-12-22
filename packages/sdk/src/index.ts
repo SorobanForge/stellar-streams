@@ -19,6 +19,7 @@ import { decodeStreamEvent } from './events.js';
 // Type-only: the SDK never imports another workspace package at runtime, so
 // its tests run in CI's `test` job straight off a checkout with no build step.
 import type {
+  ContractId,
   CreateEscrowParams,
   CreateStreamParams,
   Escrow,
@@ -976,9 +977,8 @@ export type StreamErrorCode =
 /**
  * Stable identifiers for the splits contract's `SplitError` enum. They share
  * the numeric-code space of the `splits` contract, so they are listed
- * separately from {@link StreamErrorCode}; the SDK currently maps stream
- * contract failures onto {@link StreamsError.code}, and these names are what a
- * caller should compare decoded `splits` diagnostics against.
+ * separately from {@link StreamErrorCode}. {@link SplitsError.code}
+ * uses these names for split contract failures.
  *
  * @example
  * ```typescript
@@ -1920,7 +1920,7 @@ export interface CreateStreamsParams {
   /** Account that funds every stream and signs the batch. */
   sender: string;
   /** Token contract id (`C...`) every stream locks. */
-  token: string;
+  token: ContractId;
   /** Streams to create, 1 to {@link MAX_BATCH_STREAMS} entries. */
   entries: CreateStreamsEntry[];
 }
@@ -2475,7 +2475,7 @@ export class StreamsClient extends SorobanClient {
     else this.tokens.delete(tokenId);
   }
 
-  async getTokenMetadata(tokenId: string): Promise<TokenMetadata> {
+  async getTokenMetadata(tokenId: ContractId): Promise<TokenMetadata> {
     assertTokenId(tokenId);
     let pending = this.tokens.get(tokenId);
     if (!pending) {
@@ -2987,6 +2987,31 @@ export class StreamsClient extends SorobanClient {
   }
 }
 
+/** Parameters for creating a reusable split configuration. */
+export interface CreateSplitParams {
+  /** Account or contract authorizing this configuration. */
+  creator: string;
+  /** Recipient addresses in payout order. */
+  recipients: readonly string[];
+  /** Positive integer weights, matching `recipients` positionally. */
+  shares: readonly number[];
+}
+
+export class SplitInputError extends Error {
+  constructor(
+    public readonly code:
+      | 'EMPTY_RECIPIENTS'
+      | 'LENGTH_MISMATCH'
+      | 'DUPLICATE_RECIPIENT'
+      | 'INVALID_SHARES'
+      | 'SHARE_OVERFLOW',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SplitInputError';
+  }
+}
+
 /** An escrow's milestone schedule, as returned by {@link EscrowClient.getMilestones}. */
 export interface EscrowMilestones {
   /** Each milestone's amount in the token's smallest unit, as a decimal string. */
@@ -3367,6 +3392,62 @@ export class SplitsClient extends SorobanClient {
     return new SplitsError(message, contractCode);
   }
 
+  async nextSplitId(): Promise<bigint> {
+    return (await this.simulate('next_split_id')) as bigint;
+  }
+
+  /**
+   * Create a split after validating the complete configuration locally.
+   * Invalid vectors throw `SplitInputError` before simulation, wallet access,
+   * or any other RPC call.
+   */
+  async createSplit<O extends WriteOptions = WriteOptions>(
+    params: CreateSplitParams,
+    opts: O = {} as O,
+  ): Promise<WriteResultFor<O>> {
+    const { creator, recipients, shares } = params;
+    assertAddress(creator, 'creator');
+    if (recipients.length === 0) {
+      throw new SplitInputError('EMPTY_RECIPIENTS', 'At least one split recipient is required.');
+    }
+    if (recipients.length !== shares.length) {
+      throw new SplitInputError('LENGTH_MISMATCH', 'Recipients and shares must have equal length.');
+    }
+    const seen = new Set<string>();
+    let totalShares = 0n;
+    for (const recipient of recipients) {
+      assertAddress(recipient, 'recipient');
+      if (seen.has(recipient)) {
+        throw new SplitInputError(
+          'DUPLICATE_RECIPIENT',
+          `Duplicate split recipient: ${recipient}.`,
+        );
+      }
+      seen.add(recipient);
+    }
+    for (const share of shares) {
+      if (!Number.isInteger(share) || share <= 0 || share > 0xffff_ffff) {
+        throw new SplitInputError(
+          'INVALID_SHARES',
+          'Every split share must be a positive u32 integer.',
+        );
+      }
+      totalShares += BigInt(share);
+      if (totalShares > 0xffff_ffffn) {
+        throw new SplitInputError('SHARE_OVERFLOW', 'The sum of split shares must fit in a u32.');
+      }
+    }
+    return this.invoke(
+      'create_split',
+      [
+        addressToScVal(creator),
+        xdr.ScVal.scvVec(recipients.map(addressToScVal)),
+        nativeToScVal([...shares], { type: ['u32'] }),
+      ],
+      opts,
+    );
+  }
+
   /**
    * Fetch a split by id and normalize the contract struct into the camelCase
    * `Split` shape (`id` and u64 fields become decimal strings).
@@ -3537,7 +3618,7 @@ function assertTokenId(tokenId: string): void {
 
 function assertAddress(
   address: string,
-  field: 'sender' | 'recipient' | 'newRecipient' | 'from',
+  field: 'sender' | 'recipient' | 'newRecipient' | 'from' | 'creator',
 ): void {
   if (!StrKey.isValidEd25519PublicKey(address) && !StrKey.isValidContract(address)) {
     throw new Error(
@@ -3577,7 +3658,7 @@ function parseAmount(amount: string): bigint {
   try {
     value = BigInt(amount);
   } catch {
-    throw new Error(`Invalid amount: ${amount}. Expected a decimal integer string.`);
+    throw new TypeError(`Invalid amount: ${amount}. Expected a decimal integer string.`);
   }
   if (value < I128_MIN || value > I128_MAX) {
     throw new Error(`Invalid amount: ${amount}. Must fit in a signed 128-bit integer.`);

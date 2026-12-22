@@ -43,6 +43,21 @@ formatAddress('GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ', 6);
 formatAddress('hello'); // 'hello' — returned unchanged
 ```
 
+### `shortAddress(address: string, head = 4, tail = 4): string`
+
+Shortens an address or id for display (e.g. `GABC...WXYZ`), keeping `head`
+characters from the start and `tail` from the end separated by `...`. Returns
+the input untouched when it is too short to shorten (when `address.length <=
+head + tail + 3`).
+
+```ts
+shortAddress('GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ');
+// 'GA7Q...JVSGZ'
+shortAddress('GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ', 6, 6);
+// 'GA7QYN...JVSGZ'
+shortAddress('hello'); // 'hello' — returned unchanged
+```
+
 ### `formatTokenAmount(raw: bigint | number | string, decimals: number): string`
 
 Formats a raw on-chain amount (the token's smallest unit) into a human-readable
