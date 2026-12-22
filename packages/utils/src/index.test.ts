@@ -785,6 +785,14 @@ describe('parseTokenAmount', () => {
     expect(() => parseTokenAmount('abc', 6)).toThrow('Invalid token amount');
     expect(() => parseTokenAmount('1', -1)).toThrow('Invalid token decimals');
   });
+
+  it.each([NaN, Infinity, -Infinity])(
+    'rejects non-finite number %s with a typed error',
+    (amount) => {
+      expect(() => parseTokenAmount(amount, 6)).toThrow(TypeError);
+      expect(() => parseTokenAmount(amount, 6)).toThrow('Invalid token amount');
+    },
+  );
 });
 
 describe('mulDiv', () => {

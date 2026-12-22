@@ -88,6 +88,17 @@ describe('createStream input validation', () => {
     expect(rpc.calls()).toBe(0);
   });
 
+  it.each([NaN, Infinity, -Infinity])(
+    'rejects non-finite number %s with a typed error',
+    async (amount) => {
+      const client = makeClient();
+      await expect(
+        client.createStream(validParams({ amount: amount as unknown as string })),
+      ).rejects.toBeInstanceOf(TypeError);
+      expect(rpc.calls()).toBe(0);
+    },
+  );
+
   it('rejects a bigint above the i128 range with the invalid-amount error', async () => {
     const client = makeClient();
     await expect(client.createStream(validParams({ amount: 2n ** 127n }))).rejects.toThrow(

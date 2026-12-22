@@ -112,6 +112,14 @@ function assertDecimals(decimals: number): void {
   }
 }
 
+/** Thrown when an amount cannot be parsed as a finite decimal value. */
+export class InvalidAmountError extends TypeError {
+  constructor(amount: string | number, prefix = 'Invalid token amount') {
+    super(`${prefix}: ${String(amount)}`);
+    this.name = 'InvalidAmountError';
+  }
+}
+
 /**
  * `10n ** BigInt(decimals)` for every legal `decimals` value, computed once.
  * Re-evaluating the exponentiation on each parse dominated its cost
@@ -177,9 +185,12 @@ export function formatTokenAmount(raw: bigint | number | string, decimals: numbe
  */
 export function parseTokenAmount(amount: string | number, decimals: number): bigint {
   assertDecimals(decimals);
+  if (typeof amount === 'number' && !Number.isFinite(amount)) {
+    throw new InvalidAmountError(amount);
+  }
   const raw = typeof amount === 'number' ? amount.toString() : amount.trim();
   if (!isPlainDecimal(raw)) {
-    throw new Error(`Invalid token amount: ${String(amount)}`);
+    throw new InvalidAmountError(amount);
   }
 
   const negative = raw.charCodeAt(0) === 45; // '-'
@@ -244,7 +255,7 @@ export function parseXlmToStroops(xlm: string | number): bigint {
   // Reject non-finite numbers up front so the message explains the real
   // problem rather than complaining about their string form.
   if (typeof xlm === 'number' && !Number.isFinite(xlm)) {
-    throw new Error(
+    throw new TypeError(
       `Invalid XLM amount: ${String(xlm)}. Expected a finite decimal number (e.g. "1.5").`,
     );
   }
@@ -253,7 +264,7 @@ export function parseXlmToStroops(xlm: string | number): bigint {
   try {
     return parseTokenAmount(decimal, XLM_DECIMALS);
   } catch {
-    throw new Error(
+    throw new TypeError(
       `Invalid XLM amount: ${JSON.stringify(xlm)}. Expected a plain decimal number such as "1.5" (scientific notation, NaN and Infinity are not supported).`,
     );
   }
