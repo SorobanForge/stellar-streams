@@ -392,6 +392,26 @@ describe('EscrowClient writes', () => {
     );
     expect(rpc.sendTransaction).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['refundEscrow', 'refund_escrow'],
+    ['cancelEscrow', 'cancel_escrow'],
+  ] as const)(
+    '%s preserves ALREADY_FINALIZED as a typed contract error',
+    async (method, contractMethod) => {
+      rpc.simulateTransaction.mockResolvedValue(simulationError('HostError: Error(Contract, #8)'));
+
+      const error = (await makeEscrowClient({ transport: rpc })
+        [method](7, ARBITER)
+        .catch((e: unknown) => e)) as EscrowError;
+
+      expect(invokedCall(rpc.simulateTransaction.mock.calls[0]![0]).method).toBe(contractMethod);
+      expect(error).toBeInstanceOf(EscrowError);
+      expect(error.code).toBe('ALREADY_FINALIZED');
+      expect(error.contractCode).toBe(8);
+      expect(rpc.sendTransaction).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('EscrowClient.getMilestones', () => {
