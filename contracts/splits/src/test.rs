@@ -394,11 +394,50 @@ fn test_distribute_validations() {
         Err(Ok(SplitError::SplitNotFound)),
     );
 
-    // Non-positive amount.
+    // Negative amounts remain invalid; zero is a valid distribution that
+    // freezes the split configuration without making a token transfer.
     assert_eq!(
-        client.try_distribute(&id, &payer, &token.id, &0),
+        client.try_distribute(&id, &payer, &token.id, &-1),
         Err(Ok(SplitError::InvalidAmount)),
     );
+}
+
+#[test]
+fn test_zero_distribution_freezes_original_configuration_without_moving_tokens() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let token = TestToken::deploy(&env);
+    let payer = account(&env);
+    token.mint(&payer, 1000);
+    let client = register(&env);
+    let creator = account(&env);
+    let a = account(&env);
+    let b = account(&env);
+    let replacement = account(&env);
+    let id =
+        client.create_split(&creator, &vec![&env, a.clone(), b.clone()], &vec![&env, 3u32, 1u32]);
+
+    client.distribute(&id, &payer, &token.id, &0);
+    assert!(client.get_split(&id).unwrap().distributed);
+    assert_eq!(token.balance(&payer), 1000);
+    assert_eq!(token.balance(&a), 0);
+    assert_eq!(token.balance(&b), 0);
+    assert_eq!(token.balance(&replacement), 0);
+    assert_eq!(token.balance(&client.address), 0);
+
+    assert_eq!(
+        client.try_update_shares(&id, &creator, &vec![&env, replacement.clone()], &vec![&env, 1]),
+        Err(Ok(SplitError::InvalidStateTransition)),
+    );
+    let unchanged = client.get_split(&id).unwrap();
+    assert_eq!(unchanged.recipients, vec![&env, a.clone(), b.clone()]);
+    assert_eq!(unchanged.shares, vec![&env, 3u32, 1u32]);
+
+    client.distribute(&id, &payer, &token.id, &1000);
+    assert_eq!(token.balance(&a), 750);
+    assert_eq!(token.balance(&b), 250);
+    assert_eq!(token.balance(&replacement), 0);
+    assert_eq!(token.balance(&client.address), 0);
 }
 
 #[test]
@@ -407,15 +446,18 @@ fn test_single_recipient_gets_everything() {
     env.mock_all_auths();
     let token = TestToken::deploy(&env);
     let payer = account(&env);
-    token.mint(&payer, 500);
+    token.mint(&payer, 101);
     let client = register(&env);
 
     let creator = account(&env);
     let a = account(&env);
     let id = client.create_split(&creator, &vec![&env, a.clone()], &vec![&env, 7u32]);
 
-    client.distribute(&id, &payer, &token.id, &500);
-    assert_eq!(token.balance(&a), 500);
+    assert_eq!(client.recipient_share(&id, &0, &101), 101);
+    client.distribute(&id, &payer, &token.id, &101);
+    assert_eq!(token.balance(&a), 101);
+    assert_eq!(token.balance(&payer), 0);
+    assert_eq!(token.balance(&client.address), 0);
 
     let split = client.get_split(&id).unwrap();
     assert_eq!(split.total_shares, 7);

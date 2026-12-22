@@ -146,7 +146,7 @@ impl SplitsContract {
         token: Address,
         amount: i128,
     ) -> Result<(), SplitError> {
-        if amount <= 0 {
+        if amount < 0 {
             return Err(SplitError::InvalidAmount);
         }
 
@@ -160,7 +160,9 @@ impl SplitsContract {
         env.storage().instance().extend_ttl(LEDGER_BUMP_THRESHOLD, LEDGER_BUMP_LIMIT);
 
         let token_client = token::Client::new(&env, &token);
-        token_client.transfer(&from, env.current_contract_address(), &amount);
+        if amount > 0 {
+            token_client.transfer(&from, env.current_contract_address(), &amount);
+        }
 
         // The split is paid into from here on, so its configuration is frozen.
         split.distributed = true;
@@ -169,11 +171,13 @@ impl SplitsContract {
         let len = split.recipients.len();
         let mut distributed: i128 = 0;
 
-        for i in 0..len {
-            let recipient = split.recipients.get(i).unwrap();
-            let portion = recipient_portion(&split, i, amount, distributed);
-            token_client.transfer(&env.current_contract_address(), &recipient, &portion);
-            distributed += portion;
+        if amount > 0 {
+            for i in 0..len {
+                let recipient = split.recipients.get(i).unwrap();
+                let portion = recipient_portion(&split, i, amount, distributed);
+                token_client.transfer(&env.current_contract_address(), &recipient, &portion);
+                distributed += portion;
+            }
         }
 
         SplitDistributed { id: split_id, from, token, amount }.publish(&env);
