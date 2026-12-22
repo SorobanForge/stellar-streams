@@ -153,6 +153,21 @@ describe('createStreamFromAmount', () => {
     expect(rpc.prepareTransaction).not.toHaveBeenCalled();
   });
 
+  it.each([NaN, Infinity, -Infinity])(
+    'rejects non-finite human amount %s before metadata or transaction work',
+    async (amount) => {
+      rpc = metadataRpc(7);
+      const signTransaction = vi.fn(async (txXdr: string) => txXdr);
+      await expect(
+        makeClient({ transport: rpc, signTransaction }).createStreamFromAmount(
+          validParams({ amount: amount as unknown as string }),
+        ),
+      ).rejects.toBeInstanceOf(TypeError);
+      expect(signTransaction).not.toHaveBeenCalled();
+      expect(rpc.prepareTransaction).not.toHaveBeenCalled();
+    },
+  );
+
   it('validates the other fields before the metadata lookup', async () => {
     rpc = metadataRpc(7);
     await expect(
