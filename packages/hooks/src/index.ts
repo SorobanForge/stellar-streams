@@ -4,7 +4,6 @@ import {
   getStreamStatus,
   type CreateStreamParams,
   type Stream,
-  type StreamConfig,
   type StreamStatus,
 } from '@stellar-starter-kit/types';
 import { dedupeRequest } from './request-cache.js';
