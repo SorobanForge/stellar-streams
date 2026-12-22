@@ -7,7 +7,13 @@ import {
   type SimulationResult,
   type WriteResult,
 } from '@stellar-starter-kit/sdk';
-import { resolveContractId, resolveNetwork, resolveSecretKey } from './config.js';
+import {
+  resolveContractId,
+  resolveNetwork,
+  resolveNetworkName,
+  resolveSecretKey,
+  UsageError,
+} from './config.js';
 import { assertSchedule, jsonReplacer, parseAmount, parseTimestamp } from './format.js';
 const USAGE = `Usage: streams <command> [options]
 
@@ -85,10 +91,10 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     if (command === 'show') return await show(values, requireStreamId(args));
     if (command === 'withdraw') return await withdraw(values, requireStreamId(args));
     if (command === 'cancel') return await cancel(values, requireStreamId(args));
-    throw new Error(`Unknown command "${command}". Run "streams --help" for usage.`);
+    throw new UsageError(`Unknown command "${command}". Run "streams --help" for usage.`);
   } catch (error) {
     console.error(`streams: ${error instanceof Error ? error.message : String(error)}`);
-    return 1;
+    return error instanceof UsageError ? 2 : 1;
   }
 }
 
@@ -157,7 +163,7 @@ function connect(values: CliValues): {
   networkPassphrase: string;
   dryRun: boolean;
 } {
-  const network = resolveNetwork(values.network ?? 'testnet');
+  const network = resolveNetwork(resolveNetworkName(values.network));
   const keypair = Keypair.fromSecret(resolveSecretKey(values['secret-key']));
   const client = new StreamsClient({
     contractId: resolveContractId(values['contract-id']),

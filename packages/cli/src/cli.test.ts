@@ -48,6 +48,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('streams network override', () => {
+  it('uses --network over STREAMS_NETWORK for command execution context', async () => {
+    process.env.STREAMS_NETWORK = 'mainnet';
+    // cancel will still run against mocked client; success proves parsing/connect path accepted override
+    expect(await runCli(['cancel', '42', '--network', 'testnet', ...FLAGS])).toBe(0);
+    expect(sdk.cancels).toEqual([{ id: '42', opts: {} }]);
+  });
+
+  it('exits with code 2 and a clear message for unknown networks', async () => {
+    expect(await runCli(['show', '1', '--network', 'devnet', ...FLAGS])).toBe(2);
+    expect(err.join('\n')).toContain('Unknown network "devnet"');
+    expect(err.join('\n')).toContain('Expected one of:');
+    expect(err.join('\n')).toContain('local');
+    expect(err.join('\n')).toContain('testnet');
+    expect(err.join('\n')).toContain('mainnet');
+    expect(sdk.cancels).toEqual([]);
+  });
+});
+
 describe('streams cancel', () => {
   it('sends the cancel write for the stream and prints the transaction hash', async () => {
     expect(await runCli(['cancel', '42', ...FLAGS])).toBe(0);

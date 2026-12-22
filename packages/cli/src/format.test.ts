@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { Keypair } from '@stellar/stellar-sdk';
-import { resolveContractId, resolveNetwork, resolveSecretKey } from './config.js';
+import {
+  UsageError,
+  resolveContractId,
+  resolveNetwork,
+  resolveNetworkName,
+  resolveSecretKey,
+} from './config.js';
 import { assertSchedule, jsonReplacer, parseAmount, parseTimestamp } from './format.js';
 
 describe('parseAmount', () => {
@@ -44,6 +50,33 @@ describe('network and signing configuration', () => {
   it('resolves networks from the shared constants', () => {
     expect(resolveNetwork('testnet').sorobanRpcUrl).toBe('https://soroban-testnet.stellar.org');
     expect(() => resolveNetwork('devnet')).toThrow(/Unknown network/);
+  });
+
+  it('rejects unknown networks as a usage error with exit code 2 semantics', () => {
+    try {
+      resolveNetwork('devnet');
+      throw new Error('expected resolveNetwork to throw');
+    } catch (error) {
+      expect(error).toBeInstanceOf(UsageError);
+      expect((error as Error).message).toMatch(/Unknown network "devnet"/);
+      expect((error as Error).message).toMatch(/Expected one of:/);
+      expect((error as Error).message).toMatch(/local/);
+      expect((error as Error).message).toMatch(/testnet/);
+      expect((error as Error).message).toMatch(/mainnet/);
+    }
+  });
+
+  it('prefers --network over STREAMS_NETWORK and falls back to testnet', () => {
+    process.env.STREAMS_NETWORK = 'mainnet';
+    expect(resolveNetworkName('local')).toBe('local');
+    expect(resolveNetwork(resolveNetworkName('local')).sorobanRpcUrl).toBe(
+      'http://localhost:8000/soroban/rpc',
+    );
+
+    expect(resolveNetworkName(undefined)).toBe('mainnet');
+
+    delete process.env.STREAMS_NETWORK;
+    expect(resolveNetworkName(undefined)).toBe('testnet');
   });
 
   it('reads the contract id from the environment and validates it', () => {

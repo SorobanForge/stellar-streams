@@ -8,8 +8,18 @@ export const NETWORK_NAMES = Object.keys(KNOWN_NETWORKS) as Network[];
 /** Environment variable holding the stream contract id. */
 export const CONTRACT_ID_ENV = 'STREAMS_CONTRACT_ID';
 
+/** Environment variable holding the default network name. */
+export const NETWORK_ENV = 'STREAMS_NETWORK';
+
 /** Environment variables that may hold the signing secret, in order of precedence. */
 export const SECRET_KEY_ENVS = ['STREAMS_SECRET_KEY', 'STELLAR_SECRET_KEY'] as const;
+
+export class UsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UsageError';
+  }
+}
 
 /**
  * The network a command runs against. Endpoints and the passphrase come from
@@ -18,9 +28,16 @@ export const SECRET_KEY_ENVS = ['STREAMS_SECRET_KEY', 'STELLAR_SECRET_KEY'] as c
 export function resolveNetwork(name: string): NetworkConfig {
   const config = KNOWN_NETWORKS[name as Network];
   if (!config) {
-    throw new Error(`Unknown network "${name}". Expected one of: ${NETWORK_NAMES.join(', ')}.`);
+    throw new UsageError(
+      `Unknown network "${name}". Expected one of: ${NETWORK_NAMES.join(', ')}.`,
+    );
   }
   return config;
+}
+
+/** Resolves the network name: `--network` wins over the environment, then testnet. */
+export function resolveNetworkName(flag: string | undefined): string {
+  return flag ?? process.env[NETWORK_ENV] ?? 'testnet';
 }
 
 /** Reads the stream contract id from `--contract-id` or the environment. */
