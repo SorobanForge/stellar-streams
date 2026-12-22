@@ -27,7 +27,7 @@
     "react-dom": "^19.3.1",
     "stellar-sdk": "npm:@stellar/stellar-sdk@^14.5.0",
     "buffer": "^6.0.3",
-    "lucide-react": "^1.80.0",
+    "lucide-react": "^1.94.0",
     "framer-motion": "^15.0.3"
   },
   "devDependencies": {
@@ -39,7 +39,7 @@
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.7.1",
     "jsdom": "^31.3.0",
-    "postcss": "^8.5.23",
+    "postcss": "^8.5.35",
     "@tailwindcss/postcss": "^4.3.5",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",

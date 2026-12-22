@@ -48,7 +48,12 @@ import {
   useTopUpStream,
   useWithdrawStream,
 } from '@stellar-starter-kit/hooks';
-import { getStreamMetrics, type Stream } from '@stellar-starter-kit/types';
+import {
+  asContractId,
+  getStreamMetrics,
+  type ContractId,
+  type Stream,
+} from '@stellar-starter-kit/types';
 import {
   formatAddress,
   parseTokenAmount,
@@ -305,7 +310,7 @@ export function StreamsDashboard({
         setStream(found);
         setContractClaimable(await client.claimable(id).catch(() => 0n));
         // Amounts are in the token's smallest unit; read its decimals to display them.
-        setStreamToken(await client.getTokenMetadata(found.token).catch(() => null));
+        setStreamToken(await client.getTokenMetadata(asContractId(found.token)).catch(() => null));
         // Fetch protocol config for feeBps
         const config = await client.getConfig().catch(() => null);
         setFeeBps(config ? config.feeBps : 0);
@@ -521,9 +526,9 @@ export function StreamsDashboard({
           return;
         }
         result = await createStream.mutate({
-          sender: activeAddress,
-          recipient: reviewAction.recipient,
-          token: reviewAction.token,
+          sender: activeAddress as ContractId,
+          recipient: reviewAction.recipient as ContractId,
+          token: reviewAction.token as ContractId,
           amount: parseTokenAmount(reviewAction.amount, reviewAction.decimals).toString(),
           startTime: reviewAction.startTime,
           endTime: reviewAction.endTime,
@@ -583,11 +588,11 @@ export function StreamsDashboard({
         return;
       }
 
-      const { decimals } = await client.getTokenMetadata(token.trim());
+      const { decimals } = await client.getTokenMetadata(token.trim() as ContractId);
       setReviewAction({
         type: 'create',
         recipient: recipient.trim(),
-        token: token.trim(),
+        token: token.trim() as ContractId,
         amount: amount.trim(),
         startTime,
         endTime,
@@ -1447,7 +1452,7 @@ export function StreamsDashboard({
             ? 'Review stream creation'
             : reviewAction?.type === 'withdraw'
               ? 'Review withdrawal'
-              : 'Review cancellation'
+              : 'Cancel stream'
         }
       >
         {reviewAction && (
@@ -1534,7 +1539,7 @@ export function StreamsDashboard({
                   cancelStream.status === 'pending'
                 }
               >
-                Cancel
+                {reviewAction.type === 'cancel' ? 'Keep stream' : 'Cancel'}
               </Button>
               <Button
                 type="button"
@@ -1545,7 +1550,7 @@ export function StreamsDashboard({
                   cancelStream.status === 'pending'
                 }
               >
-                Send to wallet
+                {reviewAction.type === 'cancel' ? 'Confirm cancel' : 'Send to wallet'}
               </Button>
             </div>
           </div>

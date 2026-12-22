@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrKey, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import { RpcTimeoutError, TokenMetadataError } from './index.js';
+import type { ContractId } from '@stellar-starter-kit/types';
 import {
   PUBLIC_KEY,
   eventsPage,
@@ -67,7 +68,9 @@ describe('getTokenMetadata for a 6-decimal token (#558)', () => {
       }),
     );
 
-    await expect(makeClient({ transport: rpc }).getTokenMetadata(USDC_TOKEN)).resolves.toEqual({
+    await expect(
+      makeClient({ transport: rpc }).getTokenMetadata(USDC_TOKEN as ContractId),
+    ).resolves.toEqual({
       contractId: USDC_TOKEN,
       decimals: 6,
       symbol: 'USDC',
@@ -83,7 +86,9 @@ describe('getTokenMetadata for a 6-decimal token (#558)', () => {
     );
     const client = makeClient({ transport: rpc });
 
-    const error = await client.getTokenMetadata(USDC_TOKEN).catch((caught: unknown) => caught);
+    const error = await client
+      .getTokenMetadata(USDC_TOKEN as ContractId)
+      .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(TokenMetadataError);
     expect(error).toMatchObject({ tokenId: USDC_TOKEN, field: 'decimals' });
@@ -101,8 +106,12 @@ describe('getTokenMetadata for a 6-decimal token (#558)', () => {
       );
     const client = makeClient({ transport: rpc });
 
-    await expect(client.getTokenMetadata(USDC_TOKEN)).rejects.toBeInstanceOf(TokenMetadataError);
-    await expect(client.getTokenMetadata(USDC_TOKEN)).resolves.toMatchObject({ decimals: 6 });
+    await expect(client.getTokenMetadata(USDC_TOKEN as ContractId)).rejects.toBeInstanceOf(
+      TokenMetadataError,
+    );
+    await expect(client.getTokenMetadata(USDC_TOKEN as ContractId)).resolves.toMatchObject({
+      decimals: 6,
+    });
   });
 
   it.each([
@@ -111,7 +120,7 @@ describe('getTokenMetadata for a 6-decimal token (#558)', () => {
   ])('rejects %s before any simulation', async (_label, tokenId) => {
     const client = makeClient({ transport: rpc });
 
-    await expect(client.getTokenMetadata(tokenId)).rejects.toThrow();
+    await expect(client.getTokenMetadata(tokenId as ContractId)).rejects.toThrow();
     expect(rpc.simulateTransaction).not.toHaveBeenCalled();
     expect(rpc.getAccount).not.toHaveBeenCalled();
   });
