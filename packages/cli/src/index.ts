@@ -7,4 +7,11 @@ export {
   resolveNetwork,
   resolveSecretKey,
 } from './config.js';
-export { assertSchedule, jsonReplacer, parseAmount, parseTimestamp } from './format.js';
+export {
+  assertSchedule,
+  jsonReplacer,
+  parseAmount,
+  parseShare,
+  parseTimestamp,
+  streamStatus,
+} from './format.js';

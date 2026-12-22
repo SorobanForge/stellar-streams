@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util';
 import { Keypair, StrKey, TransactionBuilder } from '@stellar/stellar-sdk';
 import {
+  SplitsClient,
   StreamsClient,
   assetContractId,
   type SimulationResult,
@@ -14,20 +15,30 @@ import {
   resolveSecretKey,
   UsageError,
 } from './config.js';
-import { assertSchedule, jsonReplacer, parseAmount, parseTimestamp } from './format.js';
+import {
+  assertSchedule,
+  jsonReplacer,
+  parseAmount,
+  parseShare,
+  parseTimestamp,
+  streamStatus,
+} from './format.js';
 const USAGE = `Usage: streams <command> [options]
 
 Commands:
   create --recipient <G...> --amount <base units> --end <time> [options]
+  list <address> [options]
   show <stream-id> [options]
   withdraw <stream-id> [options]
   cancel <stream-id> [options]
+  splits create --recipient <G...> --share <n> [--recipient ... --share ...] [options]
 
 Options:
   --network <local|testnet|mainnet>  Network to use (default: testnet)
   --contract-id <C...>               Stream contract id (default: $STREAMS_CONTRACT_ID)
   --secret-key <S...>                Signing key (default: $STREAMS_SECRET_KEY)
   --dry-run                          Simulate and print the transaction without submitting
+  --json                             Print machine-readable JSON (list)
   -h, --help                         Show this help
 
 create options:
@@ -40,12 +51,22 @@ create options:
   --label <text>        Optional stream label
   --reference <text>    Optional external reference
 
+list options:
+  --json                Emit machine-readable JSON
+
+splits create options:
+  --recipient <G...>    Recipient address; repeat once per recipient (required)
+  --share <n>           Positive share weight; repeat once per recipient (required)
+
 Examples:
   STREAMS_CONTRACT_ID=C... STREAMS_SECRET_KEY=S... streams create \\
     --recipient G... --amount 10000000 --end 2026-12-31T00:00:00Z
+  streams list G... --network testnet
+  streams list G... --json
   streams show 1 --network testnet
   streams withdraw 1 --dry-run
   streams cancel 1 --dry-run
+  streams splits create --recipient G... --share 1 --recipient G... --share 1
 `;
 
 const OPTIONS = {
@@ -54,7 +75,9 @@ const OPTIONS = {
   'contract-id': { type: 'string' },
   'secret-key': { type: 'string' },
   'dry-run': { type: 'boolean' },
-  recipient: { type: 'string' },
+  json: { type: 'boolean' },
+  recipient: { type: 'string', multiple: true },
+  share: { type: 'string', multiple: true },
   amount: { type: 'string' },
   start: { type: 'string' },
   end: { type: 'string' },
@@ -65,7 +88,21 @@ const OPTIONS = {
 } as const;
 
 type CliValues = {
-  [K in keyof typeof OPTIONS]?: (typeof OPTIONS)[K] extends { type: 'boolean' } ? boolean : string;
+  help?: boolean;
+  network?: string;
+  'contract-id'?: string;
+  'secret-key'?: string;
+  'dry-run'?: boolean;
+  json?: boolean;
+  recipient?: string[];
+  share?: string[];
+  amount?: string;
+  start?: string;
+  end?: string;
+  cliff?: string;
+  token?: string;
+  label?: string;
+  reference?: string;
 };
 
 /** Runs the CLI and returns a process exit code instead of calling `process.exit`. */
@@ -88,9 +125,11 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
   try {
     const [command, ...args] = parsed.positionals;
     if (command === 'create') return await create(values);
+    if (command === 'list') return await list(values, requireAddress(args));
     if (command === 'show') return await show(values, requireStreamId(args));
     if (command === 'withdraw') return await withdraw(values, requireStreamId(args));
     if (command === 'cancel') return await cancel(values, requireStreamId(args));
+    if (command === 'splits') return await splits(values, args);
     throw new UsageError(`Unknown command "${command}". Run "streams --help" for usage.`);
   } catch (error) {
     console.error(`streams: ${error instanceof Error ? error.message : String(error)}`);
@@ -105,7 +144,7 @@ async function create(values: CliValues): Promise<number> {
   const cliffTime = values.cliff ? parseTimestamp(values.cliff) : startTime;
   assertSchedule(startTime, endTime, cliffTime);
 
-  const recipient = requireOption(values.recipient, '--recipient');
+  const recipient = requireOption(values.recipient?.[0], '--recipient');
   if (!StrKey.isValidEd25519PublicKey(recipient)) {
     throw new Error(`Invalid recipient "${recipient}": expected a G... account address.`);
   }
@@ -125,6 +164,88 @@ async function create(values: CliValues): Promise<number> {
     dryRun ? { simulateOnly: true } : {},
   );
   printWriteResult('create_stream', result, dryRun);
+  return 0;
+}
+
+interface ListedStream {
+  id: string;
+  totalAmount: string;
+  cancelled: boolean;
+  startTime: number;
+  cliffTime: number;
+  endTime: number;
+}
+
+/** Lists every stream an address sends or receives, as text or JSON. */
+async function list(values: CliValues, address: string): Promise<number> {
+  const { client } = connect(values);
+  const streams: ListedStream[] = [];
+  for await (const stream of client.iterateStreams({ address })) {
+    streams.push(stream);
+  }
+  const now = Math.floor(Date.now() / 1000);
+  if (values.json === true) {
+    console.log(
+      JSON.stringify(
+        streams.map((stream) => ({ ...stream, status: streamStatus(stream, now) })),
+        jsonReplacer,
+        2,
+      ),
+    );
+    return 0;
+  }
+  if (streams.length === 0) {
+    console.log(`No streams found for ${address}.`);
+    return 0;
+  }
+  console.log('ID  AMOUNT  STATUS  END TIME');
+  for (const stream of streams) {
+    const status = streamStatus(stream, now);
+    const endTime = new Date(stream.endTime * 1000).toISOString();
+    console.log(`${stream.id}  ${stream.totalAmount}  ${status}  ${endTime}`);
+  }
+  return 0;
+}
+
+/** Dispatches `splits` subcommands. */
+async function splits(values: CliValues, args: string[]): Promise<number> {
+  const [subcommand] = args;
+  if (subcommand === 'create') return await createSplit(values);
+  throw new UsageError(
+    `Unknown splits command "${subcommand ?? ''}". Run "streams --help" for usage.`,
+  );
+}
+
+/** Creates a split from repeated `--recipient` and `--share` flags. */
+async function createSplit(values: CliValues): Promise<number> {
+  const recipients = values.recipient ?? [];
+  const shareFlags = values.share ?? [];
+  if (recipients.length === 0) throw new UsageError('Missing required option --recipient.');
+  if (shareFlags.length === 0) throw new UsageError('Missing required option --share.');
+  if (recipients.length !== shareFlags.length) {
+    throw new UsageError(
+      `Mismatched lists: ${recipients.length} --recipient flags and ${shareFlags.length} --share flags. Provide one --share for each --recipient.`,
+    );
+  }
+  for (const recipient of recipients) {
+    if (!StrKey.isValidEd25519PublicKey(recipient)) {
+      throw new Error(`Invalid recipient "${recipient}": expected a G... account address.`);
+    }
+  }
+  const shares = shareFlags.map((share) => parseShare(share));
+
+  const { client, keypair, dryRun } = connectSplits(values);
+  const result = await client.createSplit(
+    { creator: keypair.publicKey(), recipients, shares },
+    dryRun ? { simulateOnly: true } : {},
+  );
+  if (dryRun) {
+    printWriteResult('create_split', result, true);
+    return 0;
+  }
+  const created = result as { hash: string; id: bigint };
+  console.log(`split id: ${created.id}`);
+  console.log(`create_split submitted: ${created.hash}`);
   return 0;
 }
 
@@ -157,31 +278,58 @@ async function cancel(values: CliValues, streamId: string): Promise<number> {
   return 0;
 }
 
+interface Connection {
+  keypair: Keypair;
+  networkPassphrase: string;
+  dryRun: boolean;
+  options: {
+    contractId: string;
+    rpcUrl: string;
+    networkPassphrase: string;
+    publicKey: string;
+    signTransaction: (xdr: string, opts: { networkPassphrase: string; address: string }) => Promise<string>;
+  };
+}
+
+function connection(values: CliValues): Connection {
+  const network = resolveNetwork(resolveNetworkName(values.network));
+  const keypair = Keypair.fromSecret(resolveSecretKey(values['secret-key']));
+  return {
+    keypair,
+    networkPassphrase: network.networkPassphrase,
+    dryRun: values['dry-run'] === true,
+    options: {
+      contractId: resolveContractId(values['contract-id']),
+      rpcUrl: network.sorobanRpcUrl,
+      networkPassphrase: network.networkPassphrase,
+      publicKey: keypair.publicKey(),
+      signTransaction: async (xdr, signingOptions) => {
+        const transaction = TransactionBuilder.fromXDR(xdr, signingOptions.networkPassphrase);
+        transaction.sign(keypair);
+        return transaction.toXDR();
+      },
+    },
+  };
+}
+
 function connect(values: CliValues): {
   client: StreamsClient;
   keypair: Keypair;
   networkPassphrase: string;
   dryRun: boolean;
 } {
-  const network = resolveNetwork(resolveNetworkName(values.network));
-  const keypair = Keypair.fromSecret(resolveSecretKey(values['secret-key']));
-  const client = new StreamsClient({
-    contractId: resolveContractId(values['contract-id']),
-    rpcUrl: network.sorobanRpcUrl,
-    networkPassphrase: network.networkPassphrase,
-    publicKey: keypair.publicKey(),
-    signTransaction: async (xdr, signingOptions) => {
-      const transaction = TransactionBuilder.fromXDR(xdr, signingOptions.networkPassphrase);
-      transaction.sign(keypair);
-      return transaction.toXDR();
-    },
-  });
-  return {
-    client,
-    keypair,
-    networkPassphrase: network.networkPassphrase,
-    dryRun: values['dry-run'] === true,
-  };
+  const { options, keypair, networkPassphrase, dryRun } = connection(values);
+  return { client: new StreamsClient(options), keypair, networkPassphrase, dryRun };
+}
+
+function connectSplits(values: CliValues): {
+  client: SplitsClient;
+  keypair: Keypair;
+  networkPassphrase: string;
+  dryRun: boolean;
+} {
+  const { options, keypair, networkPassphrase, dryRun } = connection(values);
+  return { client: new SplitsClient(options), keypair, networkPassphrase, dryRun };
 }
 
 function printWriteResult(
@@ -213,6 +361,15 @@ function printWriteResult(
 function requireOption(value: string | undefined, flag: string): string {
   if (!value) throw new Error(`Missing required option ${flag}.`);
   return value;
+}
+
+function requireAddress(args: string[]): string {
+  const [address] = args;
+  if (!address) throw new Error('Missing address.');
+  if (!StrKey.isValidEd25519PublicKey(address)) {
+    throw new Error(`Invalid address "${address}": expected a G... account address.`);
+  }
+  return address;
 }
 
 function requireStreamId(args: string[]): string {
