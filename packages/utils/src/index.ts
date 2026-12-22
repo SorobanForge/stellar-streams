@@ -293,10 +293,16 @@ const YEAR = 365 * DAY;
  * Rounding: every unit truncates toward zero (whole units only) and the
  * remainder below the second displayed unit is dropped, never rounded up —
  * 400 days renders `1y 1mo` and silently drops the remaining 5 days.
- * Negative input clamps to `0s`.
+ * Zero formats as `0s`. Negative input throws a `RangeError` instead of being
+ * clamped, because a negative duration means a schedule was built from bad data.
  */
 export function formatDuration(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds));
+  if (seconds < 0) {
+    throw new RangeError(
+      `formatDuration: seconds must not be negative (received ${String(seconds)})`,
+    );
+  }
+  const total = Math.floor(seconds);
 
   if (total <= WEEK) {
     const days = Math.floor(total / DAY);
@@ -331,6 +337,42 @@ export function formatDuration(seconds: number): string {
     }
   }
   return parts.join(' ');
+}
+
+/** The result of {@link breakDownDuration}. */
+export interface DurationBreakdown {
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+}
+
+/**
+ * Splits a duration in seconds into whole days, hours, minutes and seconds, for
+ * UIs such as countdowns that fill each part separately. A day is exactly 86,400
+ * seconds, matching `formatDuration`, so the parts always sum back to the input:
+ *
+ *      days * 86_400 + hours * 3_600 + minutes * 60 + seconds === input
+ *
+ * Fractional seconds are truncated toward zero. Throws a `RangeError` for a
+ * negative, non-finite or unsafe-integer input rather than returning parts that
+ * do not add up.
+ *
+ *      breakDownDuration(90_061) // { days: 1, hours: 1, minutes: 1, seconds: 1 }
+ */
+export function breakDownDuration(seconds: number): DurationBreakdown {
+  const total = Math.floor(seconds);
+  if (!Number.isSafeInteger(total) || total < 0) {
+    throw new RangeError(
+      `breakDownDuration: seconds must be a finite, non-negative number below 2^53 (received ${String(seconds)})`,
+    );
+  }
+  return {
+    days: Math.floor(total / DAY),
+    hours: Math.floor((total % DAY) / HOUR),
+    minutes: Math.floor((total % HOUR) / MINUTE),
+    seconds: total % MINUTE,
+  };
 }
 
 /** Seconds per unit, shared by `formatDuration` and `parseDuration`. */
