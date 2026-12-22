@@ -8,6 +8,7 @@ import {
   parseXlmToStroops,
   mulDiv,
   formatDuration,
+  breakDownDuration,
   formatRelativeTime,
   computeVestedAmount,
   computeClaimable,
@@ -24,6 +25,7 @@ import {
   toCsv,
   vestingCurve,
   type ClaimableStream,
+  type DurationBreakdown,
 } from './index';
 
 function parseCsv(csv: string): string[][] {
@@ -356,7 +358,7 @@ describe('formatDuration', () => {
     expect(formatDuration(90)).toBe('1m');
     expect(formatDuration(3_661)).toBe('1h 1m');
     expect(formatDuration(90_061)).toBe('1d 1h 1m');
-    expect(formatDuration(-5)).toBe('0s');
+    expect(formatDuration(0)).toBe('0s');
   });
 
   it('keeps exact day output through 7 days', () => {
@@ -783,6 +785,14 @@ describe('parseTokenAmount', () => {
     expect(() => parseTokenAmount('abc', 6)).toThrow('Invalid token amount');
     expect(() => parseTokenAmount('1', -1)).toThrow('Invalid token decimals');
   });
+
+  it.each([NaN, Infinity, -Infinity])(
+    'rejects non-finite number %s with a typed error',
+    (amount) => {
+      expect(() => parseTokenAmount(amount, 6)).toThrow(TypeError);
+      expect(() => parseTokenAmount(amount, 6)).toThrow('Invalid token amount');
+    },
+  );
 });
 
 describe('mulDiv', () => {
@@ -1009,4 +1019,81 @@ describe('vestingCurve', () => {
     const single = vestingCurve({ start: 500, cliff: 500, end: 500, deposit: 1_000n });
     expect(single).toEqual([{ t: 500, vested: 1_000n }]);
   });
+});
+
+describe('formatDuration with negative input', () => {
+  it('still formats zero as 0s', () => {
+    expect(formatDuration(0)).toBe('0s');
+    expect(formatDuration(-0)).toBe('0s');
+  });
+
+  it('throws a RangeError for -1', () => {
+    expect(() => formatDuration(-1)).toThrow(RangeError);
+    expect(() => formatDuration(-1)).toThrow(
+      'formatDuration: seconds must not be negative (received -1)',
+    );
+  });
+
+  it('throws for fractional and infinite negative values', () => {
+    expect(() => formatDuration(-0.5)).toThrow(RangeError);
+    expect(() => formatDuration(Number.NEGATIVE_INFINITY)).toThrow(RangeError);
+  });
+});
+
+describe('breakDownDuration', () => {
+  const sumBack = (parts: DurationBreakdown): number =>
+    parts.days * 86_400 + parts.hours * 3_600 + parts.minutes * 60 + parts.seconds;
+
+  it('returns zeros for zero', () => {
+    expect(breakDownDuration(0)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 0 });
+  });
+
+  it('handles a single second', () => {
+    expect(breakDownDuration(1)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 1 });
+  });
+
+  it('splits a mixed value', () => {
+    expect(breakDownDuration(90_061)).toEqual({ days: 1, hours: 1, minutes: 1, seconds: 1 });
+  });
+
+  it('rolls over at every unit boundary', () => {
+    expect(breakDownDuration(59)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 59 });
+    expect(breakDownDuration(60)).toEqual({ days: 0, hours: 0, minutes: 1, seconds: 0 });
+    expect(breakDownDuration(3_599)).toEqual({ days: 0, hours: 0, minutes: 59, seconds: 59 });
+    expect(breakDownDuration(3_600)).toEqual({ days: 0, hours: 1, minutes: 0, seconds: 0 });
+    expect(breakDownDuration(86_399)).toEqual({ days: 0, hours: 23, minutes: 59, seconds: 59 });
+    expect(breakDownDuration(86_400)).toEqual({ days: 1, hours: 0, minutes: 0, seconds: 0 });
+  });
+
+  it('handles a multi-year value', () => {
+    const seconds = 3 * 365 * 86_400 + 2 * 86_400 + 5 * 3_600 + 7 * 60 + 9;
+    expect(breakDownDuration(seconds)).toEqual({ days: 1_097, hours: 5, minutes: 7, seconds: 9 });
+  });
+
+  it('always sums back to the input', () => {
+    let state = 12_345;
+    for (let i = 0; i < 500; i++) {
+      state = (state * 48_271) % 2_147_483_647;
+      const input = state * 4;
+      const parts = breakDownDuration(input);
+      expect(sumBack(parts)).toBe(input);
+      expect(parts.hours).toBeLessThan(24);
+      expect(parts.minutes).toBeLessThan(60);
+      expect(parts.seconds).toBeLessThan(60);
+    }
+    const largest = Number.MAX_SAFE_INTEGER;
+    expect(sumBack(breakDownDuration(largest))).toBe(largest);
+  });
+
+  it('truncates fractional seconds', () => {
+    expect(breakDownDuration(59.9)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 59 });
+    expect(breakDownDuration(0.9)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 0 });
+  });
+
+  it.each([-1, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+    'throws a RangeError for %s',
+    (input) => {
+      expect(() => breakDownDuration(input)).toThrow(RangeError);
+    },
+  );
 });
