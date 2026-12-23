@@ -64,6 +64,7 @@
       "browserslist": ">=4.28.7",
       "cross-spawn": "7.1.2",
       "cross-spawn@>=7.0.0": ">=7.1.1 <8",
+      "es-toolkit": ">=1.53.1",
       "follow-redirects": ">=1.16.2",
       "minimatch@3>brace-expansion": "1.1.21",
       "minimatch@10": "11.0.18",
