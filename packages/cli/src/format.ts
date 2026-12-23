@@ -3,6 +3,75 @@ export function jsonReplacer(_key: string, value: unknown): unknown {
   return typeof value === 'bigint' ? value.toString() : value;
 }
 
+export interface ResolvedCliConfig {
+  network: string;
+  networkPassphrase: string;
+  rpcUrl: string;
+  contractIds: {
+    stream: string | null;
+    token: string;
+  };
+}
+
+/** Formats the public, resolved CLI settings without exposing URL credentials. */
+export function formatResolvedConfig(config: ResolvedCliConfig, asJson: boolean): string {
+  const safeConfig: ResolvedCliConfig = {
+    ...config,
+    rpcUrl: redactRpcUrl(config.rpcUrl),
+  };
+
+  if (asJson) return JSON.stringify(safeConfig, null, 2);
+
+  return [
+    `Network: ${safeConfig.network}`,
+    `Network passphrase: ${safeConfig.networkPassphrase}`,
+    `RPC URL: ${safeConfig.rpcUrl}`,
+    'Contract IDs:',
+    `  Stream: ${safeConfig.contractIds.stream ?? '(not configured)'}`,
+    `  Token: ${safeConfig.contractIds.token}`,
+  ].join('\n');
+}
+
+function redactRpcUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return '[invalid RPC URL omitted]';
+  }
+
+  let changed = false;
+  if (url.username || url.password) {
+    url.username = '';
+    url.password = '';
+    changed = true;
+  }
+
+  for (const key of url.searchParams.keys()) {
+    if (isSensitiveUrlParameter(key)) {
+      url.searchParams.set(key, '[REDACTED]');
+      changed = true;
+    }
+  }
+
+  if (url.hash) {
+    url.hash = '';
+    changed = true;
+  }
+
+  return changed ? url.toString() : value;
+}
+
+function isSensitiveUrlParameter(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return (
+    normalized === 'key' ||
+    /(?:token|secret|password|passwd|passphrase|seed|mnemonic|credential|authorization|auth|apikey|accesskey|privatekey|recoveryphrase|bearer|jwt|cookie|username|signature)/.test(
+      normalized,
+    )
+  );
+}
+
 /**
  * Parses an amount in the token's smallest unit. Streams store integer
  * amounts, so a decimal like `1.5` is rejected instead of silently rounded.
