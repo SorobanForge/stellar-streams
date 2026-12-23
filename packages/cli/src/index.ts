@@ -13,6 +13,8 @@ export {
   formatResolvedConfig,
   jsonReplacer,
   parseAmount,
+  parseShare,
   parseTimestamp,
+  streamStatus,
 } from './format.js';
 export type { ResolvedCliConfig } from './format.js';

@@ -105,6 +105,30 @@ export function parseTimestamp(value: string): number {
   return Math.floor(parsed / 1000);
 }
 
+/** Parses a split share weight: a positive whole number that fits in a u32. */
+export function parseShare(value: string): number {
+  const normalized = value.replace(/_/g, '');
+  if (!/^\d+$/.test(normalized)) {
+    throw new TypeError(`Invalid share "${value}": expected a positive whole number.`);
+  }
+  const share = Number(normalized);
+  if (!Number.isSafeInteger(share) || share <= 0 || share > 0xffffffff) {
+    throw new Error(`Invalid share "${value}": expected a whole number from 1 to 4294967295.`);
+  }
+  return share;
+}
+
+/** Derives the stream status used in `streams list`, matching the shared types package. */
+export function streamStatus(
+  stream: { cancelled: boolean; startTime: number; cliffTime: number; endTime: number },
+  now: number,
+): 'scheduled' | 'streaming' | 'completed' | 'cancelled' {
+  if (stream.cancelled) return 'cancelled';
+  if (now < stream.startTime || now < stream.cliffTime) return 'scheduled';
+  if (now >= stream.endTime) return 'completed';
+  return 'streaming';
+}
+
 /** Validates a stream schedule before the SDK simulates it. */
 export function assertSchedule(startTime: number, endTime: number, cliffTime: number): void {
   if (endTime <= startTime) {
