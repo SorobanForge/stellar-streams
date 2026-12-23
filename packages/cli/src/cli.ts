@@ -2,12 +2,16 @@
 import { parseArgs } from 'node:util';
 import { Keypair, StrKey, TransactionBuilder } from '@stellar/stellar-sdk';
 import {
+  EscrowClient,
   SplitsClient,
   StreamsClient,
   assetContractId,
+  type CreateEscrowResult,
   type SimulationResult,
+  type StreamsClientOptions,
   type WriteResult,
 } from '@stellar-starter-kit/sdk';
+import type { ContractId } from '@stellar-starter-kit/types';
 import {
   resolveContractId,
   resolveNetwork,
@@ -17,6 +21,9 @@ import {
   UsageError,
 } from './config.js';
 import {
+  assertAccountAddress,
+  assertContractAddress,
+  assertFutureDeadline,
   assertSchedule,
   formatResolvedConfig,
   jsonReplacer,
@@ -35,10 +42,12 @@ Commands:
   withdraw <stream-id> [options]
   cancel <stream-id> [options]
   splits create --recipient <G...> --share <n> [--recipient ... --share ...] [options]
+  escrow create --payee <G...> --arbiter <G...> --token <C...> \\
+    --amount <base units> --deadline <time> [options]
 
 Options:
   --network <local|testnet|mainnet>  Network to use (default: testnet)
-  --contract-id <C...>               Stream contract id (default: $STREAMS_CONTRACT_ID)
+  --contract-id <C...>               Stream or escrow contract id (default: $STREAMS_CONTRACT_ID)
   --secret-key <S...>                Signing key (default: $STREAMS_SECRET_KEY)
   --dry-run                          Simulate and print the transaction without submitting
   --json                             Print machine-readable JSON (config and list commands)
@@ -61,6 +70,13 @@ splits create options:
   --recipient <G...>    Recipient address; repeat once per recipient (required)
   --share <n>           Positive share weight; repeat once per recipient (required)
 
+escrow create options:
+  --payee <G...>      Payee account address (required)
+  --arbiter <G...>    Arbiter account address (required)
+  --token <C...>      Token contract id (required)
+  --amount <number>   Amount in the token's smallest unit (required)
+  --deadline <time>   Deadline as unix seconds or ISO 8601 in the future (required)
+
 Examples:
   streams config
   streams config --json
@@ -72,6 +88,9 @@ Examples:
   streams withdraw 1 --dry-run
   streams cancel 1 --dry-run
   streams splits create --recipient G... --share 1 --recipient G... --share 1
+  STREAMS_CONTRACT_ID=C... STREAMS_SECRET_KEY=S... streams escrow create \\
+    --payee G... --arbiter G... --token C... \\
+    --amount 10000000 --deadline 2026-12-31T00:00:00Z
 `;
 
 const OPTIONS = {
@@ -90,6 +109,9 @@ const OPTIONS = {
   token: { type: 'string' },
   label: { type: 'string' },
   reference: { type: 'string' },
+  payee: { type: 'string' },
+  arbiter: { type: 'string' },
+  deadline: { type: 'string' },
 } as const;
 
 type CliValues = {
@@ -108,6 +130,9 @@ type CliValues = {
   token?: string;
   label?: string;
   reference?: string;
+  payee?: string;
+  arbiter?: string;
+  deadline?: string;
 };
 
 /** Runs the CLI and returns a process exit code instead of calling `process.exit`. */
@@ -139,6 +164,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     if (command === 'withdraw') return await withdraw(values, requireStreamId(args));
     if (command === 'cancel') return await cancel(values, requireStreamId(args));
     if (command === 'splits') return await splits(values, args);
+    if (command === 'escrow') return await escrow(values, args);
     throw new UsageError(`Unknown command "${command}". Run "streams --help" for usage.`);
   } catch (error) {
     console.error(`streams: ${error instanceof Error ? error.message : String(error)}`);
@@ -280,6 +306,51 @@ async function createSplit(values: CliValues): Promise<number> {
   return 0;
 }
 
+/** Dispatches `escrow` subcommands. */
+async function escrow(values: CliValues, args: string[]): Promise<number> {
+  const [subcommand] = args;
+  if (subcommand === 'create') return await escrowCreate(values);
+  throw new UsageError(
+    `Unknown escrow command "${subcommand ?? ''}". Run "streams --help" for usage.`,
+  );
+}
+
+async function escrowCreate(values: CliValues): Promise<number> {
+  // Validate every input before resolving the network or signing key, so a bad
+  // argument never reaches the RPC or opens a wallet prompt.
+  const payee = requireOption(values.payee, '--payee');
+  const arbiter = requireOption(values.arbiter, '--arbiter');
+  const token = requireOption(values.token, '--token');
+  const amount = parseAmount(requireOption(values.amount, '--amount'));
+  const deadline = parseTimestamp(requireOption(values.deadline, '--deadline'));
+
+  assertAccountAddress(payee, 'payee');
+  assertAccountAddress(arbiter, 'arbiter');
+  assertContractAddress(token, 'token');
+  assertFutureDeadline(deadline);
+
+  const { client, keypair, dryRun } = connectEscrow(values);
+  const result = await client.createEscrow(
+    {
+      payer: keypair.publicKey(),
+      payee,
+      arbiter,
+      token: token as ContractId,
+      amount,
+      deadline: deadline.toString(),
+    },
+    dryRun ? { simulateOnly: true } : {},
+  );
+  if (dryRun) {
+    printWriteResult('create_escrow', result, true);
+    return 0;
+  }
+  const created = result as CreateEscrowResult;
+  console.log(`escrow id: ${created.id}`);
+  printWriteResult('create_escrow', created, false);
+  return 0;
+}
+
 async function show(values: CliValues, streamId: string): Promise<number> {
   const { client } = connect(values);
   const stream = await client.getStream(streamId);
@@ -313,19 +384,10 @@ interface Connection {
   keypair: Keypair;
   networkPassphrase: string;
   dryRun: boolean;
-  options: {
-    contractId: string;
-    rpcUrl: string;
-    networkPassphrase: string;
-    publicKey: string;
-    signTransaction: (
-      xdr: string,
-      opts: { networkPassphrase: string; address: string },
-    ) => Promise<string>;
-  };
+  options: StreamsClientOptions;
 }
 
-function connection(values: CliValues): Connection {
+function connectionOptions(values: CliValues): Connection {
   const network = resolveNetwork(resolveNetworkName(values.network));
   const keypair = Keypair.fromSecret(resolveSecretKey(values['secret-key']));
   return {
@@ -352,8 +414,8 @@ function connect(values: CliValues): {
   networkPassphrase: string;
   dryRun: boolean;
 } {
-  const { options, keypair, networkPassphrase, dryRun } = connection(values);
-  return { client: new StreamsClient(options), keypair, networkPassphrase, dryRun };
+  const { options, ...connection } = connectionOptions(values);
+  return { client: new StreamsClient(options), ...connection };
 }
 
 function connectSplits(values: CliValues): {
@@ -362,8 +424,18 @@ function connectSplits(values: CliValues): {
   networkPassphrase: string;
   dryRun: boolean;
 } {
-  const { options, keypair, networkPassphrase, dryRun } = connection(values);
-  return { client: new SplitsClient(options), keypair, networkPassphrase, dryRun };
+  const { options, ...connection } = connectionOptions(values);
+  return { client: new SplitsClient(options), ...connection };
+}
+
+function connectEscrow(values: CliValues): {
+  client: EscrowClient;
+  keypair: Keypair;
+  networkPassphrase: string;
+  dryRun: boolean;
+} {
+  const { options, ...connection } = connectionOptions(values);
+  return { client: new EscrowClient(options), ...connection };
 }
 
 function printWriteResult(

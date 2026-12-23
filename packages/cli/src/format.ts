@@ -1,3 +1,5 @@
+import { StrKey } from '@stellar/stellar-sdk';
+
 /** Replaces bigint values so stream records serialize as decimal strings. */
 export function jsonReplacer(_key: string, value: unknown): unknown {
   return typeof value === 'bigint' ? value.toString() : value;
@@ -85,7 +87,7 @@ export function parseAmount(value: string): string {
   }
   const amount = normalized.replace(/^0+(?=\d)/, '');
   if (amount === '0') {
-    throw new Error('Invalid amount "0": a stream must lock a positive amount.');
+    throw new Error('Invalid amount "0": the amount must be positive.');
   }
   return amount;
 }
@@ -136,5 +138,36 @@ export function assertSchedule(startTime: number, endTime: number, cliffTime: nu
   }
   if (cliffTime < startTime || cliffTime > endTime) {
     throw new Error('The cliff time must fall between the start and end times.');
+  }
+}
+
+/** Rejects an address that is not a Stellar Ed25519 account (G...). */
+export function assertAccountAddress(value: string, field: string): void {
+  if (!StrKey.isValidEd25519PublicKey(value)) {
+    throw new Error(`Invalid ${field} "${value}": expected a G... account address.`);
+  }
+}
+
+/** Rejects a value that is not a Stellar contract id (C...). */
+export function assertContractAddress(value: string, field: string): void {
+  if (!StrKey.isValidContract(value)) {
+    throw new Error(`Invalid ${field} "${value}": expected a C... contract address.`);
+  }
+}
+
+/**
+ * Rejects an escrow deadline that is not strictly in the future. The contract
+ * compares the deadline with the ledger timestamp and treats `<= now` as
+ * invalid, so the CLI enforces the same rule locally.
+ */
+export function assertFutureDeadline(
+  deadline: number,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): void {
+  if (!Number.isSafeInteger(deadline)) {
+    throw new Error('Invalid deadline: expected whole unix seconds.');
+  }
+  if (deadline <= nowSeconds) {
+    throw new Error('Invalid deadline: the escrow deadline must be in the future.');
   }
 }
