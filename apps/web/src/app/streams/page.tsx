@@ -38,6 +38,7 @@ import {
 } from '@stellar-starter-kit/ui';
 
 import { AppHeader } from '../../components/AppHeader';
+import { StreamTimeline } from '../../components/StreamTimeline';
 import {
   useCancelStream,
   useCreateStream,
@@ -61,7 +62,6 @@ import {
   computeProtocolFee,
   formatBps,
   formatDuration,
-  formatRelativeTime,
   formatTokenAmount,
 } from '@stellar-starter-kit/utils';
 import type { EnvironmentConfig } from '@stellar-starter-kit/config';
@@ -105,23 +105,6 @@ import { buildStreamShareUrl } from '../../lib/stream-share';
 const NotificationBanner = dynamic(() => import('../../components/NotificationBanner'), {
   ssr: false,
 });
-
-/** One-line vesting timeline for the inspected stream, expressed in relative time. */
-function streamTimeline(stream: Stream, nowSeconds: number): string {
-  if (stream.cancelled) {
-    return 'Cancelled - the unvested balance was refunded to the sender.';
-  }
-  if (stream.pausedAt != null) {
-    return 'Paused - token accrual is temporarily suspended.';
-  }
-  if (nowSeconds < stream.cliffTime) {
-    return `Cliff ends ${formatRelativeTime(stream.cliffTime, nowSeconds)}`;
-  }
-  if (nowSeconds >= stream.endTime) {
-    return `Fully vested ${formatRelativeTime(stream.endTime, nowSeconds)}`;
-  }
-  return `Ends ${formatRelativeTime(stream.endTime, nowSeconds)}`;
-}
 
 export interface StreamsDashboardProps {
   contractId?: string;
@@ -1075,7 +1058,7 @@ export function StreamsDashboard({
                     <span>{formatDuration(streamMetrics?.remainingSeconds ?? 0)} remaining</span>
                   </div>
                   <p className="text-muted-foreground text-[10px]">
-                    {streamTimeline(stream, nowSeconds)}
+                    <StreamTimeline stream={stream} />
                   </p>
 
                   <VestingChart stream={stream} />
