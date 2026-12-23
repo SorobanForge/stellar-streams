@@ -9,6 +9,9 @@ export default defineConfig({
       '@stellar-starter-kit/types': fileURLToPath(
         new URL('../types/src/index.ts', import.meta.url),
       ),
+      '@stellar-starter-kit/utils': fileURLToPath(
+        new URL('../utils/src/index.ts', import.meta.url),
+      ),
     },
   },
   test: {
