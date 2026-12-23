@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   formatAddress,
   shortAddress,
@@ -1148,22 +1148,17 @@ describe('parseDateInput', () => {
   });
 
   it('returns the same UTC midnight timestamp regardless of timezone', () => {
-    const originalTz = process.env.TZ;
     const expected = Date.UTC(2026, 5, 15) / 1000;
 
     try {
       for (const tz of ['UTC', 'America/New_York', 'Asia/Tokyo', 'Pacific/Kiritimati']) {
-        process.env.TZ = tz;
+        vi.stubEnv('TZ', tz);
         const seconds = parseDateInput('2026-06-15');
         expect(seconds).toBe(expected);
         expect(new Date(seconds * 1000).toISOString()).toBe('2026-06-15T00:00:00.000Z');
       }
     } finally {
-      if (originalTz === undefined) {
-        delete process.env.TZ;
-      } else {
-        process.env.TZ = originalTz;
-      }
+      vi.unstubAllEnvs();
     }
   });
 });
