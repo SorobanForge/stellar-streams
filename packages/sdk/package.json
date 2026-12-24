@@ -39,7 +39,7 @@
     "@stellar-starter-kit/eslint-config": "workspace:*",
     "typedoc": "^0.28.20",
     "typescript": "^6.0.3",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "vitest": "^4.1.12",
 
     "@vitest/coverage-v8": "^4.1.12"
