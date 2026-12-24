@@ -537,8 +537,8 @@ importers:
         specifier: ^6.36.0
         version: 6.36.0
       '@stellar/freighter-api':
-        specifier: ^6.0.1
-        version: 6.0.1
+        specifier: ^6.0.2
+        version: 6.0.2
       '@stellar/stellar-sdk':
         specifier: ^17.4.0
         version: 17.5.0
@@ -1626,8 +1626,8 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@stellar/freighter-api@6.0.1':
-    resolution: {integrity: sha512-eqwakEqSg+zoLuPpSbKyrX0pG8DQFzL/J5GtbfuMCmJI+h+oiC9pQ5C6QLc80xopZQKdGt8dUAFCmDMNdAG95w==}
+  '@stellar/freighter-api@6.0.2':
+    resolution: {integrity: sha512-J/jOPuwbcfXOJJ0djxzC2+lW06nB7rBXJ1AvwQX+83ohqsSE5q64rbdqe/qzA+teKD7mDNkeaAc6OwR5TSZTlg==}
     deprecated: '@stellar/freighter-api is deprecated. Use @stellar/varial-sdk for new features. Bug fixes continue for now.'
 
   '@stellar/js-xdr@3.1.2':
@@ -5379,7 +5379,7 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@stellar/freighter-api@6.0.1':
+  '@stellar/freighter-api@6.0.2':
     dependencies:
       buffer: 6.0.3
       semver: 7.8.6
