@@ -15,7 +15,7 @@ import {
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 // Explicit extension: tsc keeps this specifier as written in dist, and Node's
 // ESM resolver will not load a directory, so the published entry fails without it.
-import { decodeStreamEvent } from './events.js';
+import { decodeSplitEvent, decodeStreamEvent } from './events.js';
 // Type-only: the SDK never imports another workspace package at runtime, so
 // its tests run in CI's `test` job straight off a checkout with no build step.
 import type {
@@ -53,11 +53,17 @@ export interface WriteOptions {
   /** Aborts the wallet prompt, the submission, and the confirmation poll for this call. */
   signal?: AbortSignal;
   /**
-   * Base fee for the transaction in stroops, as a decimal integer string.
-   * Overrides the client's default write fee. Resource fees discovered by the
-   * simulation are still added on top by Soroban assembly.
+   * Base fee for the transaction in stroops. Overrides the client's default
+   * write fee. Resource fees discovered by the simulation are still added on
+   * top by Soroban assembly.
+   *
+   * Pass a decimal integer string (`'1500'`) or a number (`1500`). A number
+   * must be a safe integer (at most `Number.MAX_SAFE_INTEGER`), so a value
+   * that was already rounded is rejected rather than sent. Either form must be
+   * a positive whole number, and is checked before any network call. The
+   * protocol caps a transaction's total fee at a uint32 (4294967295).
    */
-  fee?: string;
+  fee?: string | number;
   /**
    * Ceiling for this call's base fee, in stroops. Together with the client's
    * `maxFee` option, the stricter (lower) value wins. A call whose fee would
@@ -971,9 +977,8 @@ export type StreamErrorCode =
 /**
  * Stable identifiers for the splits contract's `SplitError` enum. They share
  * the numeric-code space of the `splits` contract, so they are listed
- * separately from {@link StreamErrorCode}; the SDK currently maps stream
- * contract failures onto {@link StreamsError.code}, and these names are what a
- * caller should compare decoded `splits` diagnostics against.
+ * separately from {@link StreamErrorCode}. {@link SplitsError.code}
+ * uses these names for split contract failures.
  *
  * @example
  * ```typescript
@@ -1640,6 +1645,7 @@ abstract class SorobanClient {
     method: string,
     args: xdr.ScVal[],
     opts: O = {} as O,
+    capture?: { contractEvents?: xdr.ContractEvent[]; returnValue?: xdr.ScVal },
   ): Promise<WriteResultFor<O>> {
     const { publicKey, signTransaction, networkPassphrase } = this.options;
     if (!publicKey) {
@@ -1721,7 +1727,7 @@ abstract class SorobanClient {
       // Invalidation point: once the network has accepted the transaction its
       // sequence number is consumed (whether it later succeeds or fails).
       this.invalidateAccount();
-      return this.poll(hash, signal) as unknown as WriteResultFor<O>;
+      return this.poll(hash, signal, capture) as unknown as WriteResultFor<O>;
     }
   }
 
@@ -1849,11 +1855,16 @@ abstract class SorobanClient {
   private poll(
     hash: string,
     signal?: AbortSignal,
-  ): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
+    capture?: { contractEvents?: xdr.ContractEvent[]; returnValue?: xdr.ScVal },
+  ): Promise<{
+    hash: string;
+    returnValue?: xdr.ScVal;
+  }> {
     return pollTransaction(this.transport, hash, {
       pollIntervalMs: this.pollIntervalMs,
       pollTimeoutMs: this.pollTimeoutMs,
       signal,
+      capture,
     });
   }
 
@@ -2982,6 +2993,31 @@ export class StreamsClient extends SorobanClient {
   }
 }
 
+/** Parameters for creating a reusable split configuration. */
+export interface CreateSplitParams {
+  /** Account or contract authorizing this configuration. */
+  creator: string;
+  /** Recipient addresses in payout order. */
+  recipients: readonly string[];
+  /** Positive integer weights, matching `recipients` positionally. */
+  shares: readonly number[];
+}
+
+export class SplitInputError extends Error {
+  constructor(
+    public readonly code:
+      | 'EMPTY_RECIPIENTS'
+      | 'LENGTH_MISMATCH'
+      | 'DUPLICATE_RECIPIENT'
+      | 'INVALID_SHARES'
+      | 'SHARE_OVERFLOW',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SplitInputError';
+  }
+}
+
 /** An escrow's milestone schedule, as returned by {@link EscrowClient.getMilestones}. */
 export interface EscrowMilestones {
   /** Each milestone's amount in the token's smallest unit, as a decimal string. */
@@ -3338,6 +3374,17 @@ function normalizeWithdrawPreview(raw: unknown): WithdrawPreview {
   return { gross: gross as bigint, fee: fee as bigint, net: net as bigint };
 }
 
+/** The result of a confirmed {@link SplitsClient.createSplit} call. */
+export interface CreateSplitResult extends WriteResult {
+  /** Id the contract assigned to the new split, read from its `SplitCreated` event. */
+  id: bigint;
+}
+
+/** `simulateOnly: true` changes a `createSplit` return type to {@link SimulationResult}. */
+export type CreateSplitResultFor<O extends WriteOptions> = O extends { simulateOnly: true }
+  ? SimulationResult
+  : CreateSplitResult;
+
 /** Inputs for {@link SplitsClient.distribute}. `amount` is in the token's smallest unit. */
 export interface DistributeSplitParams {
   /** Split id as `bigint`, `number`, or decimal string. */
@@ -3362,6 +3409,10 @@ export class SplitsClient extends SorobanClient {
     return new SplitsError(message, contractCode);
   }
 
+  async nextSplitId(): Promise<bigint> {
+    return (await this.simulate('next_split_id')) as bigint;
+  }
+
   /**
    * Fetch a split by id and normalize the contract struct into the camelCase
    * `Split` shape (`id` and u64 fields become decimal strings).
@@ -3376,6 +3427,101 @@ export class SplitsClient extends SorobanClient {
     const idArg = nativeToScVal(BigInt(id), { type: 'u64' });
     const raw = await this.simulateRead('get_split', [idArg], signal);
     return raw === null ? null : normalizeSplit(raw);
+  }
+
+  /**
+   * Create a split with `creator` as its owner. `shares[i]` is the weight of
+   * `recipients[i]`. The new split id is decoded from the `SplitCreated` event
+   * the contract emits.
+   *
+   * @param params - Creator, recipients and matching share weights.
+   * @param opts - Per-call write options, including `simulateOnly` and `maxFee`.
+   * @returns The confirmed transaction hash and new split id, or a
+   *   {@link SimulationResult} with `simulateOnly: true`.
+   * @throws Error when the lists differ in length, are empty, or hold an
+   *   invalid address, duplicate recipient or non-positive share.
+   * @throws SplitsError when the contract rejects the call.
+   */
+  async createSplit<O extends WriteOptions = WriteOptions>(
+    params: CreateSplitParams,
+    opts: O = {} as O,
+  ): Promise<CreateSplitResultFor<O>> {
+    assertAddress(params.creator, 'creator');
+    if (params.recipients.length === 0) {
+      throw new SplitInputError('EMPTY_RECIPIENTS', 'At least one split recipient is required.');
+    }
+    if (params.recipients.length !== params.shares.length) {
+      throw new SplitInputError(
+        'LENGTH_MISMATCH',
+        `Invalid split: ${params.recipients.length} recipients and ${params.shares.length} shares. Both lists must have the same length.`,
+      );
+    }
+    const seen = new Set<string>();
+    let totalShares = 0n;
+    for (let i = 0; i < params.recipients.length; i++) {
+      const recipient = params.recipients[i]!;
+      assertAddress(recipient, `recipients[${i}]`);
+      if (seen.has(recipient)) {
+        throw new SplitInputError(
+          'DUPLICATE_RECIPIENT',
+          `Invalid split: recipient ${recipient} appears more than once.`,
+        );
+      }
+      seen.add(recipient);
+      const share = params.shares[i]!;
+      if (!Number.isInteger(share) || share <= 0 || share > 0xffffffff) {
+        throw new SplitInputError(
+          'INVALID_SHARES',
+          `Invalid split: share ${share} for recipient ${recipient} must be a positive u32.`,
+        );
+      }
+      totalShares += BigInt(share);
+      if (totalShares > 0xffff_ffffn) {
+        throw new SplitInputError('SHARE_OVERFLOW', 'The sum of split shares must fit in a u32.');
+      }
+    }
+
+    const capture: { contractEvents?: xdr.ContractEvent[]; returnValue?: xdr.ScVal } = {};
+    const outcome = await this.invoke(
+      'create_split',
+      [
+        addressToScVal(params.creator),
+        xdr.ScVal.scvVec(params.recipients.map((recipient) => addressToScVal(recipient))),
+        xdr.ScVal.scvVec(params.shares.map((share) => nativeToScVal(share, { type: 'u32' }))),
+      ],
+      opts,
+      capture,
+    );
+    if (opts.simulateOnly) return outcome as CreateSplitResultFor<O>;
+
+    const { hash, returnValue } = outcome as unknown as {
+      hash: string;
+      returnValue?: xdr.ScVal;
+    };
+    const contractEvents = capture.contractEvents;
+    let id: bigint | undefined;
+    for (const event of contractEvents ?? []) {
+      try {
+        const body = event.body.v0;
+        const decoded = decodeSplitEvent(body.topics, body.data);
+        if (decoded?.type === 'SplitCreated') {
+          id = decoded.id;
+          break;
+        }
+      } catch {
+        // Skip events we cannot decode; the return value below is a fallback.
+      }
+    }
+    if (id === undefined && returnValue) {
+      const native = scValToNative(returnValue);
+      if (typeof native === 'bigint') id = native;
+    }
+    if (id === undefined) {
+      throw new Error(
+        `Transaction ${hash} confirmed without a SplitCreated event, so the new split id is unknown.`,
+      );
+    }
+    return { hash, id } as CreateSplitResultFor<O>;
   }
 
   /**
@@ -3441,8 +3587,19 @@ function configuredRpcUrls(options: StreamsClientOptions): string[] {
 }
 
 /** Validates a caller-supplied base fee and normalises it to a decimal string. */
-function validateFee(fee: string): string {
-  if (!/^\d+$/.test(fee)) {
+function validateFee(fee: string | number): string {
+  if (typeof fee === 'number') {
+    // Above 2^53 a number may already have been rounded by the time it gets
+    // here, so only exact (safe) integers are trusted.
+    if (!Number.isSafeInteger(fee) || fee <= 0) {
+      throw new Error(
+        `Invalid fee: ${fee}. A number fee must be a whole number of stroops between 1 and ` +
+          `${Number.MAX_SAFE_INTEGER}; pass a decimal string for larger amounts.`,
+      );
+    }
+    return String(fee);
+  }
+  if (typeof fee !== 'string' || !/^\d+$/.test(fee)) {
     throw new Error(`Invalid fee: ${fee}. Expected a decimal integer string of stroops.`);
   }
   const value = BigInt(fee);
@@ -3521,7 +3678,7 @@ function assertTokenId(tokenId: string): void {
 
 function assertAddress(
   address: string,
-  field: 'sender' | 'recipient' | 'newRecipient' | 'from',
+  field: 'sender' | 'recipient' | 'newRecipient' | 'from' | 'creator' | `recipients[${number}]`,
 ): void {
   if (!StrKey.isValidEd25519PublicKey(address) && !StrKey.isValidContract(address)) {
     throw new Error(
@@ -3679,6 +3836,7 @@ interface PollTransactionOptions {
   pollIntervalMs: number;
   pollTimeoutMs: number;
   signal?: AbortSignal;
+  capture?: { contractEvents?: xdr.ContractEvent[]; returnValue?: xdr.ScVal };
 }
 
 /**
@@ -3688,14 +3846,25 @@ interface PollTransactionOptions {
 async function pollTransaction(
   transport: Pick<StreamsTransport, 'getTransaction'>,
   hash: string,
-  { pollIntervalMs, pollTimeoutMs, signal }: PollTransactionOptions,
-): Promise<{ hash: string; returnValue?: xdr.ScVal }> {
+  { pollIntervalMs, pollTimeoutMs, signal, capture }: PollTransactionOptions,
+): Promise<{
+  hash: string;
+  returnValue?: xdr.ScVal;
+}> {
   const startedAt = Date.now();
   for (;;) {
     throwIfAborted(signal);
     const result = await transport.getTransaction(hash);
     if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
-      return { hash, returnValue: result.returnValue };
+      const contractEvents = result.events?.contractEventsXdr?.flat() ?? [];
+      if (capture) {
+        capture.returnValue = result.returnValue;
+        capture.contractEvents = contractEvents;
+      }
+      return {
+        hash,
+        returnValue: result.returnValue,
+      };
     }
     if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
       throw new Error(

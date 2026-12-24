@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       contracts: ${{ steps.filter.outputs.contracts }}
+      examples: ${{ steps.filter.outputs.examples }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -36,16 +37,19 @@ jobs:
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
             # First push to a branch: no previous commit to compare against.
             echo "contracts=true" >> "$GITHUB_OUTPUT"
+            echo "examples=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$base...${{ github.sha }}" -- \
-            contracts \
-            packages/contracts/src/generated \
-            scripts/generate-bindings.sh \
-            scripts/generate-bindings.ps1 | grep -q .; then
+          changed=$(git diff --name-only "$base...${{ github.sha }}" --)
+          if echo "$changed" | grep -qE '^(contracts/|packages/contracts/src/generated/|scripts/generate-bindings\.(sh|ps1))'; then
             echo "contracts=true" >> "$GITHUB_OUTPUT"
           else
             echo "contracts=false" >> "$GITHUB_OUTPUT"
+          fi
+          if echo "$changed" | grep -qE '^examples/'; then
+            echo "examples=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "examples=false" >> "$GITHUB_OUTPUT"
           fi
 
   lint:
@@ -126,6 +130,36 @@ jobs:
       - name: Run Tests
         run: pnpm run test
 
+  examples:
+    name: Typecheck Examples
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.examples == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 9.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Workspace Dependencies
+        run: pnpm --filter "./examples/*^..." build
+
+      - name: Typecheck Examples
+        run: pnpm --filter "./examples/*" typecheck
+
   coverage:
     name: Report Test Coverage
     if: github.event_name == 'pull_request'
@@ -168,7 +202,7 @@ jobs:
         # is still uploaded and written to the job summary by the script.
         if: always()
         continue-on-error: true
-        uses: marocchino/sticky-pull-request-comment@v3
+        uses: marocchino/sticky-pull-request-comment@v4
         with:
           header: test-coverage
           path: coverage/coverage-report.md
@@ -194,10 +228,10 @@ jobs:
         run: cargo fmt --manifest-path contracts/Cargo.toml --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --manifest-path contracts/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path contracts/Cargo.toml --all-targets --locked -- -D warnings
 
       - name: Run Contract Tests
-        run: cargo test --manifest-path contracts/Cargo.toml
+        run: cargo test --manifest-path contracts/Cargo.toml --locked
 
   bindings:
     name: Check Generated Bindings

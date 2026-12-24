@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   formatAddress,
   shortAddress,
@@ -18,6 +18,7 @@ import {
   formatTokenAmount,
   parseTokenAmount,
   parseDuration,
+  parseDateInput,
   toSafeNumber,
   bigintRatio,
   splitAmounts,
@@ -1096,4 +1097,68 @@ describe('breakDownDuration', () => {
       expect(() => breakDownDuration(input)).toThrow(RangeError);
     },
   );
+});
+
+describe('parseDateInput', () => {
+  it('returns whole Unix seconds at UTC midnight for valid YYYY-MM-DD dates', () => {
+    const epoch = parseDateInput('1970-01-01');
+    expect(epoch).toBe(0);
+    expect(Number.isInteger(epoch)).toBe(true);
+
+    const spring = parseDateInput('2026-04-15');
+    expect(spring).toBe(Date.UTC(2026, 3, 15) / 1000);
+    expect(Number.isInteger(spring)).toBe(true);
+
+    expect(parseDateInput('  2026-04-15  ')).toBe(spring);
+    expect(parseDateInput('1969-12-31')).toBe(-86_400);
+
+    // Ensure years 0000-0099 do not get mapped to 1900-1999.
+    const year99 = new Date(0);
+    year99.setUTCFullYear(99, 0, 1);
+    expect(parseDateInput('0099-01-01')).toBe(year99.getTime() / 1000);
+  });
+
+  it('handles leap days and rejects Feb 29 in non-leap years', () => {
+    expect(parseDateInput('2024-02-29')).toBe(Date.UTC(2024, 1, 29) / 1000);
+    expect(parseDateInput('2000-02-29')).toBe(Date.UTC(2000, 1, 29) / 1000);
+
+    expect(() => parseDateInput('2023-02-29')).toThrow(/Day 29 does not exist/);
+    expect(() => parseDateInput('1900-02-29')).toThrow(/Day 29 does not exist/);
+  });
+
+  it.each([
+    ['2026-02-30', /Day 30 does not exist/],
+    ['2026-04-31', /Day 31 does not exist/],
+    ['2026-01-00', /Day 0 does not exist/],
+    ['2026-00-10', /Month 0 is out of range/],
+    ['2026-13-01', /Month 13 is out of range/],
+    ['', /Date is empty/],
+    ['   ', /Date is empty/],
+    ['2026-4-1', /Format must be YYYY-MM-DD/],
+    ['2026/04/15', /Format must be YYYY-MM-DD/],
+    ['2026-04-15T00:00:00Z', /Format must be YYYY-MM-DD/],
+    ['2026-04-15-01', /Format must be YYYY-MM-DD/],
+    ['abcd-01-01', /ASCII digits/],
+  ])('rejects impossible or malformed date %s', (input, expectedMessage) => {
+    expect(() => parseDateInput(input)).toThrow(expectedMessage);
+  });
+
+  it('rejects non-string values at runtime', () => {
+    expect(() => parseDateInput(null as unknown as string)).toThrow(/Expected a string/);
+  });
+
+  it('returns the same UTC midnight timestamp regardless of timezone', () => {
+    const expected = Date.UTC(2026, 5, 15) / 1000;
+
+    try {
+      for (const tz of ['UTC', 'America/New_York', 'Asia/Tokyo', 'Pacific/Kiritimati']) {
+        vi.stubEnv('TZ', tz);
+        const seconds = parseDateInput('2026-06-15');
+        expect(seconds).toBe(expected);
+        expect(new Date(seconds * 1000).toISOString()).toBe('2026-06-15T00:00:00.000Z');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
