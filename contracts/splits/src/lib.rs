@@ -4,8 +4,10 @@
 extern crate std;
 
 use contract_version::CONTRACT_VERSION;
+use intent::{bind as intent_bind, consume as intent_consume, get_intent, verify as intent_verify};
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, BytesN,
+    Env, Symbol, Vec,
 };
 
 const LEDGER_BUMP_THRESHOLD: u32 = 17_280;
@@ -25,6 +27,25 @@ pub enum SplitError {
     ShareOverflow = 8,
     RecipientIndexOutOfBounds = 9,
     InvalidStateTransition = 10,
+    // ── Intent digest errors (11-19) ─────────────────────────────────────────
+    /// No pending intent with the given id exists.
+    IntentNotFound = 11,
+    /// The caller field of the intent does not match the supplied caller.
+    IntentCallerMismatch = 12,
+    /// The callee field of the intent does not match the supplied callee.
+    IntentCalleeMismatch = 13,
+    /// The operation field of the intent does not match the supplied operation.
+    IntentOperationMismatch = 14,
+    /// The payload commitment does not match the supplied payload hash.
+    IntentPayloadMismatch = 15,
+    /// The network id does not match the network recorded in the intent.
+    IntentNetworkMismatch = 16,
+    /// The intent's expiry timestamp has passed.
+    IntentExpired = 17,
+    /// The expiry is in the past or exceeds the maximum allowed window.
+    IntentInvalidExpiry = 18,
+    /// An intent with the same id is already pending.
+    IntentAlreadyExists = 19,
 }
 
 /// A reusable split configuration: a set of recipients with proportional
@@ -292,6 +313,60 @@ impl SplitsContract {
     pub fn version(_env: Env) -> u32 {
         CONTRACT_VERSION
     }
+
+    // ── Intent digest binding ──────────────────────────────────────────────────
+
+    /// Register a one-time-use intent authorizing a cross-contract call against
+    /// this splits contract.
+    pub fn bind_intent(
+        env: Env,
+        id: u64,
+        caller: Address,
+        callee: Address,
+        operation: Symbol,
+        payload_hash: BytesN<32>,
+        network_id: BytesN<32>,
+        expiry: u64,
+    ) -> Result<(), SplitError> {
+        intent_bind(
+            &env,
+            intent::IntentDigest { id, caller, callee, operation, payload_hash, network_id, expiry },
+        )
+        .map_err(SplitError::from)
+    }
+
+    /// Verify a pending intent without consuming it.
+    pub fn verify_intent(
+        env: Env,
+        id: u64,
+        caller: Address,
+        callee: Address,
+        operation: Symbol,
+        payload_hash: BytesN<32>,
+        network_id: BytesN<32>,
+    ) -> Result<intent::IntentDigest, SplitError> {
+        intent_verify(&env, id, &caller, &callee, &operation, &payload_hash, &network_id)
+            .map_err(SplitError::from)
+    }
+
+    /// Atomically verify and consume a pending intent, preventing replay.
+    pub fn consume_intent(
+        env: Env,
+        id: u64,
+        caller: Address,
+        callee: Address,
+        operation: Symbol,
+        payload_hash: BytesN<32>,
+        network_id: BytesN<32>,
+    ) -> Result<intent::IntentDigest, SplitError> {
+        intent_consume(&env, id, &caller, &callee, &operation, &payload_hash, &network_id)
+            .map_err(SplitError::from)
+    }
+
+    /// Fetch a pending intent by id without verifying any fields.
+    pub fn get_intent(env: Env, id: u64) -> Option<intent::IntentDigest> {
+        get_intent(&env, id)
+    }
 }
 
 fn next_id(env: &Env) -> u64 {
@@ -335,6 +410,25 @@ fn recipient_portion(split: &Split, index: u32, amount: i128, distributed: i128)
         amount - distributed
     } else {
         amount * split.shares.get(index).unwrap() as i128 / split.total_shares as i128
+    }
+}
+
+// Re-export so test code can reach intent types through the splits crate.
+pub use intent::{IntentDigest, IntentError};
+
+impl From<IntentError> for SplitError {
+    fn from(err: IntentError) -> Self {
+        match err {
+            IntentError::IntentNotFound => SplitError::IntentNotFound,
+            IntentError::CallerMismatch => SplitError::IntentCallerMismatch,
+            IntentError::CalleeMismatch => SplitError::IntentCalleeMismatch,
+            IntentError::OperationMismatch => SplitError::IntentOperationMismatch,
+            IntentError::PayloadMismatch => SplitError::IntentPayloadMismatch,
+            IntentError::NetworkMismatch => SplitError::IntentNetworkMismatch,
+            IntentError::IntentExpired => SplitError::IntentExpired,
+            IntentError::InvalidExpiry => SplitError::IntentInvalidExpiry,
+            IntentError::IntentAlreadyExists => SplitError::IntentAlreadyExists,
+        }
     }
 }
 

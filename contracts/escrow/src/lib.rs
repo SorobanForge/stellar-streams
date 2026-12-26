@@ -5,8 +5,10 @@
 extern crate std;
 
 use contract_version::CONTRACT_VERSION;
+use intent::{bind as intent_bind, consume as intent_consume, get_intent, verify as intent_verify};
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, BytesN,
+    Env, Symbol, Vec,
 };
 
 #[contracterror]
@@ -31,6 +33,25 @@ pub enum EscrowError {
     MilestoneAlreadyReleased = 12,
     MilestoneScheduleInvalid = 13,
     InvalidArbiter = 14,
+    // ── Intent digest errors (15-23) ─────────────────────────────────────────
+    /// No pending intent with the given id exists.
+    IntentNotFound = 15,
+    /// The caller field of the intent does not match the supplied caller.
+    IntentCallerMismatch = 16,
+    /// The callee field of the intent does not match the supplied callee.
+    IntentCalleeMismatch = 17,
+    /// The operation field of the intent does not match the supplied operation.
+    IntentOperationMismatch = 18,
+    /// The payload commitment does not match the supplied payload hash.
+    IntentPayloadMismatch = 19,
+    /// The network id does not match the network recorded in the intent.
+    IntentNetworkMismatch = 20,
+    /// The intent's expiry timestamp has passed.
+    IntentExpired = 21,
+    /// The expiry is in the past or exceeds the maximum allowed window.
+    IntentInvalidExpiry = 22,
+    /// An intent with the same id is already pending.
+    IntentAlreadyExists = 23,
 }
 
 #[contracttype]
@@ -660,6 +681,60 @@ impl EscrowContract {
     pub fn version(_env: Env) -> u32 {
         CONTRACT_VERSION
     }
+
+    // ── Intent digest binding ──────────────────────────────────────────────────
+
+    /// Register a one-time-use intent authorizing a cross-contract call against
+    /// this escrow contract.
+    pub fn bind_intent(
+        env: Env,
+        id: u64,
+        caller: Address,
+        callee: Address,
+        operation: Symbol,
+        payload_hash: BytesN<32>,
+        network_id: BytesN<32>,
+        expiry: u64,
+    ) -> Result<(), EscrowError> {
+        intent_bind(
+            &env,
+            intent::IntentDigest { id, caller, callee, operation, payload_hash, network_id, expiry },
+        )
+        .map_err(EscrowError::from)
+    }
+
+    /// Verify a pending intent without consuming it.
+    pub fn verify_intent(
+        env: Env,
+        id: u64,
+        caller: Address,
+        callee: Address,
+        operation: Symbol,
+        payload_hash: BytesN<32>,
+        network_id: BytesN<32>,
+    ) -> Result<intent::IntentDigest, EscrowError> {
+        intent_verify(&env, id, &caller, &callee, &operation, &payload_hash, &network_id)
+            .map_err(EscrowError::from)
+    }
+
+    /// Atomically verify and consume a pending intent, preventing replay.
+    pub fn consume_intent(
+        env: Env,
+        id: u64,
+        caller: Address,
+        callee: Address,
+        operation: Symbol,
+        payload_hash: BytesN<32>,
+        network_id: BytesN<32>,
+    ) -> Result<intent::IntentDigest, EscrowError> {
+        intent_consume(&env, id, &caller, &callee, &operation, &payload_hash, &network_id)
+            .map_err(EscrowError::from)
+    }
+
+    /// Fetch a pending intent by id without verifying any fields.
+    pub fn get_intent(env: Env, id: u64) -> Option<intent::IntentDigest> {
+        get_intent(&env, id)
+    }
 }
 
 fn next_id(env: &Env) -> u64 {
@@ -694,6 +769,25 @@ fn refundable_amount(env: &Env, id: u64, total: i128) -> i128 {
         }
     }
     total.saturating_sub(released_total)
+}
+
+// Re-export so test code can reach intent types through the escrow crate.
+pub use intent::{IntentDigest, IntentError};
+
+impl From<IntentError> for EscrowError {
+    fn from(err: IntentError) -> Self {
+        match err {
+            IntentError::IntentNotFound => EscrowError::IntentNotFound,
+            IntentError::CallerMismatch => EscrowError::IntentCallerMismatch,
+            IntentError::CalleeMismatch => EscrowError::IntentCalleeMismatch,
+            IntentError::OperationMismatch => EscrowError::IntentOperationMismatch,
+            IntentError::PayloadMismatch => EscrowError::IntentPayloadMismatch,
+            IntentError::NetworkMismatch => EscrowError::IntentNetworkMismatch,
+            IntentError::IntentExpired => EscrowError::IntentExpired,
+            IntentError::InvalidExpiry => EscrowError::IntentInvalidExpiry,
+            IntentError::IntentAlreadyExists => EscrowError::IntentAlreadyExists,
+        }
+    }
 }
 
 mod test;
