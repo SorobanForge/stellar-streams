@@ -1,5 +1,3 @@
-'use client';
-
 import React from 'react';
 import { Header } from '@stellar-starter-kit/ui';
 import { NetworkBadge } from './NetworkBadge';
@@ -23,4 +21,8 @@ export function AppHeader() {
   );
 }
 
-export default AppHeader;
+export default async function AppHeader() {
+  const version = await getContractVersion();
+
+  return <Header actions={<ThemeToggle />} />;
+}
