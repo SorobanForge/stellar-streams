@@ -3,13 +3,15 @@
 import * as React from 'react';
 import { Star } from 'lucide-react';
 import { GithubIcon } from './GithubIcon';
-import { CONTRACT_VERSION } from '@stellar-starter-kit/contracts';
 import { Logo } from './Logo';
 import { REPO_URL } from '../constants';
+import { useContractVersion } from '../contract-version';
 
 const NETWORK_LABEL = (process.env.NEXT_PUBLIC_STELLAR_NETWORK ?? 'testnet').toUpperCase();
 
 export function Footer() {
+  const contractVersion = useContractVersion();
+
   return (
     <footer
       className="border-border bg-background relative z-10 border-t py-16"
@@ -132,7 +134,7 @@ export function Footer() {
           <div>&copy; {new Date().getFullYear()} Stellar Streams. MIT licensed.</div>
           <div className="flex items-center gap-2">
             <span className="border-border rounded border px-2 py-0.5 font-mono text-[11px]">
-              {NETWORK_LABEL} · contract v{CONTRACT_VERSION}
+              {NETWORK_LABEL} · contract v{contractVersion}
             </span>
             <span>Maintained by SorobanForge and the community</span>
             <Star className="h-3 w-3 fill-yellow-500/20 text-yellow-500/80" />
