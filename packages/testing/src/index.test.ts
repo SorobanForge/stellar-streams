@@ -9,11 +9,15 @@ import {
 import * as SorobanRpc from '@stellar/stellar-sdk/rpc';
 import { TEST_CLIENT_DEFAULTS, createTestClient } from './client';
 import {
+  ARBITER,
   CONTRACT_ID,
   NETWORK_PASSPHRASE,
   PUBLIC_KEY,
   RECIPIENT,
+  THIRD_RECIPIENT,
   escrowFixture,
+  partialMilestoneScheduleFixture,
+  split3RecipientFixture,
   splitFixture,
   streamFixture,
   streamScVal,
@@ -258,6 +262,37 @@ describe('fixtures', () => {
       amount: '1000000000',
     });
     expect(splitFixture({ shares: [100] })).toMatchObject({ shares: [100], totalShares: 100 });
+  });
+
+  it('builds a valid three-recipient split fixture', () => {
+    const split = split3RecipientFixture();
+
+    expect(split.recipients).toEqual([RECIPIENT, ARBITER, THIRD_RECIPIENT]);
+    expect(split.recipients).toHaveLength(3);
+    expect(split.shares).toEqual([50, 30, 20]);
+    expect(split.shares.reduce((sum: number, shares: number) => sum + shares, 0)).toBe(
+      split.totalShares,
+    );
+    expect(new Set(split.recipients).size).toBe(3);
+  });
+
+  it('builds a partial milestone schedule fixture with valid timing', () => {
+    const schedule = partialMilestoneScheduleFixture();
+
+    expect(schedule.startTime).toBeLessThan(schedule.cliffTime);
+    expect(schedule.cliffTime).toBeLessThan(schedule.endTime);
+    expect(schedule.cancelled).toBe(false);
+    expect(schedule.withdrawn).toBe('0');
+  });
+
+  it('allows schedule and split fixtures to be customized', () => {
+    expect(partialMilestoneScheduleFixture({ id: '9', endTime: 3_000 })).toMatchObject({
+      id: '9',
+      endTime: 3_000,
+    });
+    expect(
+      split3RecipientFixture({ recipients: [RECIPIENT, ARBITER, THIRD_RECIPIENT], shares: [40, 35, 25] }),
+    ).toMatchObject({ shares: [40, 35, 25], totalShares: 100 });
   });
 
   it('encodes a stream struct the way get_stream returns it', () => {
