@@ -1,20 +1,24 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import React from 'react';
 import { render, screen } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { Stream } from '@stellar-starter-kit/types';
 import { StreamTimeline } from './StreamTimeline';
 
 describe('StreamTimeline', () => {
   const mockTime = 1_700_000_000; // Fixed Unix timestamp in seconds
   const baseStream: Stream = {
-    id: 1n,
+    id: '1',
     sender: 'GXXXX1',
     recipient: 'GXXXX2',
-    tokenId: 'CXXXX',
-    totalAmount: 1_000_000_000n,
-    withdrawn: 0n,
+    token: 'CXXXX',
+    totalAmount: '1000000000',
+    withdrawn: '0',
     startTime: mockTime,
     cliffTime: mockTime + 7 * 86400, // 7 days
     endTime: mockTime + 30 * 86400, // 30 days
+    label: '',
+    reference: '',
     cancelled: false,
     pausedAt: null,
     totalPaused: 0,
@@ -39,7 +43,7 @@ describe('StreamTimeline', () => {
 
     expect(
       screen.getByText('Cancelled - the unvested balance was refunded to the sender.'),
-    ).toBeInTheDocument();
+    ).toBeTruthy();
   });
 
   it('renders paused state directly', () => {
@@ -52,39 +56,35 @@ describe('StreamTimeline', () => {
 
     expect(
       screen.getByText('Paused - token accrual is temporarily suspended.'),
-    ).toBeInTheDocument();
+    ).toBeTruthy();
   });
 
-  it('renders "Cliff ends in X" when before cliff', async () => {
-    // Current time is at the start, cliff is 7 days away
+  it('renders "Cliff ends in X" when before cliff', () => {
     render(<StreamTimeline stream={baseStream} />);
 
-    expect(screen.getByText(/^Cliff ends/)).toBeInTheDocument();
-
-    // Wait for useEffect to run and upgrade to relative time
-    await new Promise(resolve => setTimeout(resolve, 0));
-
-    expect(screen.getByText(/^Cliff ends/)).toBeInTheDocument();
+    const el = screen.getByText(/^Cliff ends/);
+    expect(el).toBeTruthy();
+    // After mount RelativeTime upgrades to relative format.
+    expect(el.textContent).toContain('Cliff ends');
+    expect(el.textContent).toContain('in 7d');
   });
 
-  it('renders "Fully vested X ago" when after end time', async () => {
-    // Move time to after the stream ends
+  it('renders "Fully vested X ago" when after end time', () => {
     const streamAfterEnd: Stream = {
       ...baseStream,
+      startTime: mockTime - 30 * 86400,
+      cliffTime: mockTime - 10 * 86400,
       endTime: mockTime - 5 * 86400, // Ended 5 days ago
     };
 
     render(<StreamTimeline stream={streamAfterEnd} />);
 
-    expect(screen.getByText(/^Fully vested/)).toBeInTheDocument();
-
-    await new Promise(resolve => setTimeout(resolve, 0));
-
-    expect(screen.getByText(/^Fully vested/)).toBeInTheDocument();
+    const el = screen.getByText(/^Fully vested/);
+    expect(el.textContent).toContain('Fully vested');
+    expect(el.textContent).toContain('5d ago');
   });
 
-  it('renders "Ends in X" when between cliff and end', async () => {
-    // Move time past the cliff
+  it('renders "Ends in X" when between cliff and end', () => {
     const streamAfterCliff: Stream = {
       ...baseStream,
       startTime: mockTime - 10 * 86400,
@@ -94,21 +94,19 @@ describe('StreamTimeline', () => {
 
     render(<StreamTimeline stream={streamAfterCliff} />);
 
-    expect(screen.getByText(/^Ends/)).toBeInTheDocument();
-
-    await new Promise(resolve => setTimeout(resolve, 0));
-
-    expect(screen.getByText(/^Ends/)).toBeInTheDocument();
+    const el = screen.getByText(/^Ends/);
+    expect(el.textContent).toContain('Ends');
+    expect(el.textContent).toContain('in 20d');
   });
 
   it('applies className prop', () => {
     const className = 'text-xs text-muted-foreground';
-    const { container } = render(
-      <StreamTimeline stream={baseStream} className={className} />,
-    );
+    const { container } = render(<StreamTimeline stream={baseStream} className={className} />);
 
     const span = container.querySelector('span');
-    expect(span).toHaveClass('text-xs', 'text-muted-foreground');
+    expect(span).not.toBeNull();
+    expect(span?.className).toContain('text-xs');
+    expect(span?.className).toContain('text-muted-foreground');
   });
 
   it('applies ariaLabel prop', () => {
@@ -116,28 +114,35 @@ describe('StreamTimeline', () => {
     render(<StreamTimeline stream={baseStream} ariaLabel={ariaLabel} />);
 
     const element = screen.getByLabelText(ariaLabel);
-    expect(element).toBeInTheDocument();
+    expect(element).toBeTruthy();
   });
 
   it('SSR and client render produce same initial state for cliff phase', () => {
-    // This tests that the initial server render matches what the client will
-    // render before upgrading to relative time
-    const { container } = render(<StreamTimeline stream={baseStream} />);
+    const html = renderToStaticMarkup(React.createElement(StreamTimeline, { stream: baseStream }));
+    // Server renders the stable computed relative string.
+    expect(html).toContain('Cliff ends');
+    expect(html).toContain('in 7d');
 
-    // Should contain "Cliff ends" but not necessarily a specific relative time yet
+    const { container } = render(<StreamTimeline stream={baseStream} />);
     expect(container.textContent).toContain('Cliff ends');
+    expect(container.textContent).toContain('in 7d');
   });
 
   it('SSR and client render produce same initial state for vested phase', () => {
     const streamAfterEnd: Stream = {
       ...baseStream,
+      startTime: mockTime - 30 * 86400,
+      cliffTime: mockTime - 10 * 86400,
       endTime: mockTime - 86400,
     };
 
-    const { container } = render(<StreamTimeline stream={streamAfterEnd} />);
+    const html = renderToStaticMarkup(React.createElement(StreamTimeline, { stream: streamAfterEnd }));
+    expect(html).toContain('Fully vested');
+    expect(html).toContain('1d ago');
 
-    // Should contain "Fully vested"
+    const { container } = render(<StreamTimeline stream={streamAfterEnd} />);
     expect(container.textContent).toContain('Fully vested');
+    expect(container.textContent).toContain('1d ago');
   });
 
   it('SSR and client render produce same initial state for active phase', () => {
@@ -148,14 +153,16 @@ describe('StreamTimeline', () => {
       endTime: mockTime + 20 * 86400,
     };
 
-    const { container } = render(<StreamTimeline stream={streamAfterCliff} />);
+    const html = renderToStaticMarkup(React.createElement(StreamTimeline, { stream: streamAfterCliff }));
+    expect(html).toContain('Ends');
+    expect(html).toContain('in 20d');
 
-    // Should contain "Ends"
+    const { container } = render(<StreamTimeline stream={streamAfterCliff} />);
     expect(container.textContent).toContain('Ends');
+    expect(container.textContent).toContain('in 20d');
   });
 
   it('handles cancelled streams ignoring other properties', () => {
-    // Even if times suggest a different state, cancelled takes precedence
     const cancelledStream: Stream = {
       ...baseStream,
       cancelled: true,
@@ -166,11 +173,10 @@ describe('StreamTimeline', () => {
 
     expect(
       screen.getByText('Cancelled - the unvested balance was refunded to the sender.'),
-    ).toBeInTheDocument();
+    ).toBeTruthy();
   });
 
   it('handles paused streams ignoring clock times', () => {
-    // Even though time-based logic might apply, paused takes precedence over cliff/end logic
     const pausedStream: Stream = {
       ...baseStream,
       pausedAt: mockTime - 3600,
@@ -180,16 +186,14 @@ describe('StreamTimeline', () => {
 
     render(<StreamTimeline stream={pausedStream} />);
 
-    expect(
-      screen.getByText('Paused - token accrual is temporarily suspended.'),
-    ).toBeInTheDocument();
+    expect(screen.getByText('Paused - token accrual is temporarily suspended.')).toBeTruthy();
   });
 
   it('renders with no className or ariaLabel gracefully', () => {
     const { container } = render(<StreamTimeline stream={baseStream} />);
 
     const span = container.querySelector('span');
-    expect(span).toBeInTheDocument();
-    expect(span).not.toHaveAttribute('class');
+    expect(span).not.toBeNull();
+    expect(span?.getAttribute('class')).toBeNull();
   });
 });
