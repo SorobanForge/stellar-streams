@@ -689,6 +689,38 @@ export function formatBps(bps: number): string {
   return `${(clamped / 100).toFixed(clamped % 100 === 0 ? 0 : 1)}%`;
 }
 
+/** One percent in basis points: 10,000 basis points make 100%. */
+const PERCENT_BPS = 10_000n;
+
+/**
+ * Returns the vested share of `total` as a percentage in the inclusive `0–100`
+ * range.
+ *
+ * The ratio is computed with bigint integer math and truncated to two decimal
+ * places (basis points), so large `i128` amounts never lose precision through
+ * an IEEE-754 conversion. A zero or negative total returns `0`, a negative
+ * `vested` value clamps to `0`, and an over-vested input clamps to `100`.
+ *
+ *      vestingPercent(50n, 100n);   // 50
+ *      vestingPercent(1n, 3n);      // 33.33
+ *      vestingPercent(150n, 100n);  // 100
+ */
+export function vestingPercent(
+  vested: bigint | number | string,
+  total: bigint | number | string,
+): number {
+  const totalAmount = BigInt(total);
+  if (totalAmount <= 0n) return 0;
+
+  const vestedAmount = BigInt(vested);
+  if (vestedAmount <= 0n) return 0;
+  if (vestedAmount >= totalAmount) return 100;
+
+  // `vestedAmount < totalAmount`, so the scaled quotient is below 10,000 and
+  // always safe to convert back to a number.
+  return Number((vestedAmount * PERCENT_BPS) / totalAmount) / 100;
+}
+
 /**
  * Converts a `bigint` to a `number`, throwing instead of silently losing
  * precision outside the safe integer range (`±(2^53 − 1)`).
