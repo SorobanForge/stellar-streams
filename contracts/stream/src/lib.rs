@@ -6,9 +6,10 @@
 extern crate std;
 
 use contract_version::CONTRACT_VERSION;
+use intent::{bind as intent_bind, consume as intent_consume, get_intent, verify as intent_verify};
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env,
-    String, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, BytesN,
+    Env, String, Symbol, Vec,
 };
 
 /// Number of ledgers before a persistent entry is bumped (~1 day at 5s ledgers).
@@ -91,6 +92,25 @@ pub enum StreamError {
     PauseWindowExceeded = 23,
     /// Issue #298: `close_stream` called on an active or unsettled stream.
     InvalidStateTransition = 24,
+    // ── Intent digest errors (25-33) ─────────────────────────────────────────
+    /// No pending intent with the given id exists.
+    IntentNotFound = 25,
+    /// The caller field of the intent does not match the supplied caller.
+    IntentCallerMismatch = 26,
+    /// The callee field of the intent does not match the supplied callee.
+    IntentCalleeMismatch = 27,
+    /// The operation field of the intent does not match the supplied operation.
+    IntentOperationMismatch = 28,
+    /// The payload commitment does not match the supplied payload hash.
+    IntentPayloadMismatch = 29,
+    /// The network id does not match the network recorded in the intent.
+    IntentNetworkMismatch = 30,
+    /// The intent's expiry timestamp has passed.
+    IntentExpired = 31,
+    /// The expiry is in the past or exceeds the maximum allowed window.
+    IntentInvalidExpiry = 32,
+    /// An intent with the same id is already pending.
+    IntentAlreadyExists = 33,
 }
 
 /// A single linear payment stream. Tokens are locked in the contract and vest
@@ -991,6 +1011,74 @@ impl StreamContract {
         CONTRACT_VERSION
     }
 
+    // ── Intent digest binding ──────────────────────────────────────────────────
+
+    /// Register a one-time-use intent authorizing a specific cross-contract
+    /// call against this stream contract.
+    ///
+    /// `caller` must be the address that is about to invoke this contract and
+    /// must authorize this call. `callee` should be `env.current_contract_address()`
+    /// of this contract. The intent is stored in instance storage under its id
+    /// and will be consumed by exactly one [`StreamContract::consume_intent`]
+    /// call that supplies the same six fields.
+    ///
+    /// Errors mirror [`intent::IntentError`] 1-to-1.
+    pub fn bind_intent(
+        env: Env,
+        id: u64,
+        caller: Address,
+        callee: Address,
+        operation: Symbol,
+        payload_hash: BytesN<32>,
+        network_id: BytesN<32>,
+        expiry: u64,
+    ) -> Result<(), StreamError> {
+        intent_bind(
+            &env,
+            intent::IntentDigest { id, caller, callee, operation, payload_hash, network_id, expiry },
+        )
+        .map_err(StreamError::from)
+    }
+
+    /// Read a pending intent without consuming it. Returns `None` when no
+    /// intent with that id is pending.
+    pub fn verify_intent(
+        env: Env,
+        id: u64,
+        caller: Address,
+        callee: Address,
+        operation: Symbol,
+        payload_hash: BytesN<32>,
+        network_id: BytesN<32>,
+    ) -> Result<intent::IntentDigest, StreamError> {
+        intent_verify(&env, id, &caller, &callee, &operation, &payload_hash, &network_id)
+            .map_err(StreamError::from)
+    }
+
+    /// Atomically verify and consume a pending intent, preventing replay.
+    ///
+    /// All six binding fields must match exactly. The intent entry is removed
+    /// from storage on success. Returns the consumed [`intent::IntentDigest`] so
+    /// the caller can log it. Fails if the intent is expired, missing, or any
+    /// field mismatches.
+    pub fn consume_intent(
+        env: Env,
+        id: u64,
+        caller: Address,
+        callee: Address,
+        operation: Symbol,
+        payload_hash: BytesN<32>,
+        network_id: BytesN<32>,
+    ) -> Result<intent::IntentDigest, StreamError> {
+        intent_consume(&env, id, &caller, &callee, &operation, &payload_hash, &network_id)
+            .map_err(StreamError::from)
+    }
+
+    /// Fetch a pending intent by id without verifying any fields.
+    pub fn get_intent(env: Env, id: u64) -> Option<intent::IntentDigest> {
+        get_intent(&env, id)
+    }
+
     pub fn claimable(env: Env, stream_id: u64) -> Result<i128, StreamError> {
         let stream: Stream = env
             .storage()
@@ -1350,6 +1438,28 @@ fn fee_bps(env: &Env) -> u32 {
 
 fn treasury(env: &Env) -> Result<Address, StreamError> {
     env.storage().instance().get(&DataKey::Treasury).ok_or(StreamError::TreasuryNotSet)
+}
+
+// Re-export so test code can reach intent types through the stream crate.
+pub use intent::{IntentDigest, IntentError};
+
+/// Map every [`IntentError`] variant to the corresponding [`StreamError`]
+/// variant.  The numeric codes are intentionally identical so that callers
+/// inspecting raw XDR values see a consistent set.
+impl From<IntentError> for StreamError {
+    fn from(err: IntentError) -> Self {
+        match err {
+            IntentError::IntentNotFound => StreamError::IntentNotFound,
+            IntentError::CallerMismatch => StreamError::IntentCallerMismatch,
+            IntentError::CalleeMismatch => StreamError::IntentCalleeMismatch,
+            IntentError::OperationMismatch => StreamError::IntentOperationMismatch,
+            IntentError::PayloadMismatch => StreamError::IntentPayloadMismatch,
+            IntentError::NetworkMismatch => StreamError::IntentNetworkMismatch,
+            IntentError::IntentExpired => StreamError::IntentExpired,
+            IntentError::InvalidExpiry => StreamError::IntentInvalidExpiry,
+            IntentError::IntentAlreadyExists => StreamError::IntentAlreadyExists,
+        }
+    }
 }
 
 mod test;

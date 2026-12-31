@@ -827,7 +827,7 @@ export function assetContractId(
  * contract interface, then compare deployments against it with
  * {@link describeVersionMismatch}.
  */
-export const SUPPORTED_CONTRACT_VERSION = 1;
+export const SUPPORTED_CONTRACT_VERSION = 2;
 
 /**
  * Compare a contract's reported interface version with the version this SDK was
@@ -972,7 +972,16 @@ export type StreamErrorCode =
   | 'INVALID_REDUCTION'
   | 'SAME_RECIPIENT'
   | 'PAUSE_WINDOW_EXCEEDED'
-  | 'INVALID_STATE_TRANSITION';
+  | 'INVALID_STATE_TRANSITION'
+  | 'INTENT_NOT_FOUND'
+  | 'INTENT_CALLER_MISMATCH'
+  | 'INTENT_CALLEE_MISMATCH'
+  | 'INTENT_OPERATION_MISMATCH'
+  | 'INTENT_PAYLOAD_MISMATCH'
+  | 'INTENT_NETWORK_MISMATCH'
+  | 'INTENT_EXPIRED'
+  | 'INTENT_INVALID_EXPIRY'
+  | 'INTENT_ALREADY_EXISTS';
 
 /**
  * Stable identifiers for the splits contract's `SplitError` enum. They share
@@ -998,7 +1007,16 @@ export type SplitErrorCode =
   | 'Unauthorized'
   | 'ShareOverflow'
   | 'RecipientIndexOutOfBounds'
-  | 'InvalidStateTransition';
+  | 'InvalidStateTransition'
+  | 'IntentNotFound'
+  | 'IntentCallerMismatch'
+  | 'IntentCalleeMismatch'
+  | 'IntentOperationMismatch'
+  | 'IntentPayloadMismatch'
+  | 'IntentNetworkMismatch'
+  | 'IntentExpired'
+  | 'IntentInvalidExpiry'
+  | 'IntentAlreadyExists';
 
 /**
  * The splits contract's numeric codes, kept in sync with `SplitError`. Every
@@ -1015,6 +1033,15 @@ export const SPLIT_ERROR_CODES: Record<number, SplitErrorCode> = {
   8: 'ShareOverflow',
   9: 'RecipientIndexOutOfBounds',
   10: 'InvalidStateTransition',
+  11: 'IntentNotFound',
+  12: 'IntentCallerMismatch',
+  13: 'IntentCalleeMismatch',
+  14: 'IntentOperationMismatch',
+  15: 'IntentPayloadMismatch',
+  16: 'IntentNetworkMismatch',
+  17: 'IntentExpired',
+  18: 'IntentInvalidExpiry',
+  19: 'IntentAlreadyExists',
 };
 
 /**
@@ -1065,6 +1092,15 @@ const STREAM_ERROR_CODES: Record<number, StreamErrorCode> = {
   22: 'SAME_RECIPIENT',
   23: 'PAUSE_WINDOW_EXCEEDED',
   24: 'INVALID_STATE_TRANSITION',
+  25: 'INTENT_NOT_FOUND',
+  26: 'INTENT_CALLER_MISMATCH',
+  27: 'INTENT_CALLEE_MISMATCH',
+  28: 'INTENT_OPERATION_MISMATCH',
+  29: 'INTENT_PAYLOAD_MISMATCH',
+  30: 'INTENT_NETWORK_MISMATCH',
+  31: 'INTENT_EXPIRED',
+  32: 'INTENT_INVALID_EXPIRY',
+  33: 'INTENT_ALREADY_EXISTS',
 };
 
 /**
@@ -1136,7 +1172,16 @@ export type EscrowErrorCode =
   | 'MILESTONE_INDEX_OUT_OF_RANGE'
   | 'MILESTONE_ALREADY_RELEASED'
   | 'MILESTONE_SCHEDULE_INVALID'
-  | 'INVALID_ARBITER';
+  | 'INVALID_ARBITER'
+  | 'INTENT_NOT_FOUND'
+  | 'INTENT_CALLER_MISMATCH'
+  | 'INTENT_CALLEE_MISMATCH'
+  | 'INTENT_OPERATION_MISMATCH'
+  | 'INTENT_PAYLOAD_MISMATCH'
+  | 'INTENT_NETWORK_MISMATCH'
+  | 'INTENT_EXPIRED'
+  | 'INTENT_INVALID_EXPIRY'
+  | 'INTENT_ALREADY_EXISTS';
 
 /** Events requested per `getEvents` call when {@link StreamsClient.listStreams} pages. */
 export const DEFAULT_EVENT_PAGE_SIZE = 100;
@@ -1237,6 +1282,15 @@ const ESCROW_ERROR_CODES: Record<number, EscrowErrorCode> = {
   12: 'MILESTONE_ALREADY_RELEASED',
   13: 'MILESTONE_SCHEDULE_INVALID',
   14: 'INVALID_ARBITER',
+  15: 'INTENT_NOT_FOUND',
+  16: 'INTENT_CALLER_MISMATCH',
+  17: 'INTENT_CALLEE_MISMATCH',
+  18: 'INTENT_OPERATION_MISMATCH',
+  19: 'INTENT_PAYLOAD_MISMATCH',
+  20: 'INTENT_NETWORK_MISMATCH',
+  21: 'INTENT_EXPIRED',
+  22: 'INTENT_INVALID_EXPIRY',
+  23: 'INTENT_ALREADY_EXISTS',
 };
 
 /** The escrow counterpart of `StreamsError`; raised for `EscrowClient` failures. */
@@ -1288,6 +1342,15 @@ const ERROR_DESCRIPTIONS: Record<ContractErrorCode, string> = {
   SAME_RECIPIENT: 'The new recipient is the same as the current one.',
   PAUSE_WINDOW_EXCEEDED: 'The pause limit has been reached.',
   INVALID_STATE_TRANSITION: 'This action is not allowed in the current state.',
+  INTENT_NOT_FOUND: 'This intent was not found or has already been used.',
+  INTENT_CALLER_MISMATCH: 'The intent caller does not match this operation.',
+  INTENT_CALLEE_MISMATCH: 'The intent callee does not match this operation.',
+  INTENT_OPERATION_MISMATCH: 'The intent operation does not match this operation.',
+  INTENT_PAYLOAD_MISMATCH: 'The intent payload does not match this operation.',
+  INTENT_NETWORK_MISMATCH: 'The intent was bound for a different network.',
+  INTENT_EXPIRED: 'This intent has expired.',
+  INTENT_INVALID_EXPIRY: 'The intent expiry is not valid.',
+  INTENT_ALREADY_EXISTS: 'This intent is already pending.',
   // Splits contract
   EmptyRecipients: 'Add at least one recipient.',
   LengthMismatch: 'The recipient and share lists must be the same length.',
@@ -1299,6 +1362,15 @@ const ERROR_DESCRIPTIONS: Record<ContractErrorCode, string> = {
   ShareOverflow: 'The total shares are too large.',
   RecipientIndexOutOfBounds: 'That recipient does not exist.',
   InvalidStateTransition: 'This action is not allowed in the current state.',
+  IntentNotFound: 'This intent was not found or has already been used.',
+  IntentCallerMismatch: 'The intent caller does not match this operation.',
+  IntentCalleeMismatch: 'The intent callee does not match this operation.',
+  IntentOperationMismatch: 'The intent operation does not match this operation.',
+  IntentPayloadMismatch: 'The intent payload does not match this operation.',
+  IntentNetworkMismatch: 'The intent was bound for a different network.',
+  IntentExpired: 'This intent has expired.',
+  IntentInvalidExpiry: 'The intent expiry is not valid.',
+  IntentAlreadyExists: 'This intent is already pending.',
   // Escrow contract
   ESCROW_NOT_FOUND: 'This escrow was not found.',
   ESCROW_ALREADY_EXISTS: 'This escrow already exists.',
@@ -1362,6 +1434,20 @@ export interface CreateMilestoneEscrowParams extends CreateEscrowParams {
   /** Milestone amounts in the token's smallest unit, in release order. */
   milestoneAmounts: readonly bigint[];
 }
+
+/** The result of a confirmed {@link EscrowClient.createEscrow} call. */
+export interface CreateEscrowResult extends WriteResult {
+  /** Id the contract assigned to the new escrow. */
+  id: bigint;
+}
+
+/**
+ * `simulateOnly: true` changes the return type of `createEscrow` like every
+ * other write; a confirmed create resolves with its id and hash.
+ */
+export type CreateEscrowResultFor<O extends WriteOptions> = O extends { simulateOnly: true }
+  ? SimulationResult
+  : CreateEscrowResult;
 
 /** The result of a confirmed {@link EscrowClient.createMilestoneEscrow} call. */
 export interface CreateMilestoneEscrowResult extends WriteResult {
@@ -3197,13 +3283,17 @@ export class EscrowClient extends SorobanClient {
   /**
    * Create an escrow in the `created` (unfunded) state. `payer` must sign for
    * it; the contract assigns and returns the new id.
+   *
+   * @returns `{ id, hash }`: the allocated escrow id and the confirmed
+   *   transaction hash. With `simulateOnly: true` it resolves with the
+   *   simulation instead, like every other write.
    */
   async createEscrow<O extends WriteOptions = WriteOptions>(
     params: CreateEscrowParams,
     opts: O = {} as O,
-  ): Promise<WriteResultFor<O>> {
+  ): Promise<CreateEscrowResultFor<O>> {
     assertTokenId(params.token);
-    return this.invoke(
+    const outcome = await this.invoke(
       'create_escrow',
       [
         addressToScVal(params.payer),
@@ -3215,6 +3305,24 @@ export class EscrowClient extends SorobanClient {
       ],
       opts,
     );
+    if (opts.simulateOnly) return outcome as CreateEscrowResultFor<O>;
+
+    const { hash, returnValue } = outcome as unknown as {
+      hash: string;
+      returnValue?: xdr.ScVal;
+    };
+    if (!returnValue) {
+      throw new Error(
+        `Transaction ${hash} confirmed without a return value, so the created escrow id is unknown.`,
+      );
+    }
+    const id = scValToNative(returnValue);
+    if (typeof id !== 'bigint') {
+      throw new Error(
+        `Transaction ${hash} returned an unexpected escrow id; expected a u64 value.`,
+      );
+    }
+    return { id, hash } as CreateEscrowResultFor<O>;
   }
 
   /**
@@ -3246,18 +3354,10 @@ export class EscrowClient extends SorobanClient {
       throw new Error('Invalid milestone schedule: the amounts must sum to the escrow amount.');
     }
 
-    const created = (await this.createEscrow(params, opts)) as unknown as {
-      hash: string;
-      returnValue?: xdr.ScVal;
-    };
+    const created = await this.createEscrow(params, opts);
     // A simulation has no assigned id yet, so the schedule is not submitted.
     if (opts.simulateOnly) return created as unknown as SimulationResult;
-    if (!created.returnValue) {
-      throw new Error(
-        `Transaction ${created.hash} confirmed without a return value, so the escrow id is unknown.`,
-      );
-    }
-    const id = scValToNative(created.returnValue) as bigint;
+    const { id } = created as unknown as CreateEscrowResult;
     const scheduled = (await this.setMilestones(
       { id, caller: params.payer, amounts },
       opts,

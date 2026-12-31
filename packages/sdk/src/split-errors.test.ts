@@ -28,6 +28,15 @@ const MAPPED_ERRORS: ReadonlyArray<[number, SplitErrorCode]> = [
   [8, 'ShareOverflow'],
   [9, 'RecipientIndexOutOfBounds'],
   [10, 'InvalidStateTransition'],
+  [11, 'IntentNotFound'],
+  [12, 'IntentCallerMismatch'],
+  [13, 'IntentCalleeMismatch'],
+  [14, 'IntentOperationMismatch'],
+  [15, 'IntentPayloadMismatch'],
+  [16, 'IntentNetworkMismatch'],
+  [17, 'IntentExpired'],
+  [18, 'IntentInvalidExpiry'],
+  [19, 'IntentAlreadyExists'],
 ];
 
 describe('splits contract error mapping', () => {

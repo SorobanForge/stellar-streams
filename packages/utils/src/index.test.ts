@@ -15,6 +15,7 @@ import {
   computeProtocolFee,
   computeProgressBps,
   formatBps,
+  vestingPercent,
   formatTokenAmount,
   parseTokenAmount,
   parseDuration,
@@ -651,6 +652,64 @@ describe('vesting math', () => {
     // Vested at t=1000 with 500 paused seconds: 500. Withdrawn 100 leaves 400.
     expect(computeClaimable(stream, 1_000)).toBe(400n);
     expect(computeClaimable({ ...stream, pausedAt: 900 }, 1_000)).toBe(300n);
+  });
+});
+
+describe('vestingPercent', () => {
+  it.each([
+    [0n, 0n, 0],
+    [0n, 100n, 0],
+    [50n, 100n, 50],
+    [100n, 100n, 100],
+    [150n, 100n, 100],
+  ] as Array<[bigint, bigint, number]>)(
+    'maps vested %s of total %s to %s',
+    (vested, total, expected) => {
+      expect(vestingPercent(vested, total)).toBe(expected);
+    },
+  );
+
+  it('keeps fractional percentages to two decimal places', () => {
+    expect(vestingPercent(1n, 3n)).toBe(33.33);
+    expect(vestingPercent(2n, 3n)).toBe(66.66);
+    expect(vestingPercent(1n, 8n)).toBe(12.5);
+    expect(vestingPercent(7n, 8n)).toBe(87.5);
+    expect(vestingPercent(1n, 10_000n)).toBe(0.01);
+    expect(vestingPercent(5n, 10_000n)).toBe(0.05);
+  });
+
+  it('accepts string and safe-integer number inputs', () => {
+    expect(vestingPercent('50', '100')).toBe(50);
+    expect(vestingPercent(25, 100)).toBe(25);
+    expect(vestingPercent('0', 0)).toBe(0);
+  });
+
+  it('preserves precision for values above Number.MAX_SAFE_INTEGER', () => {
+    const maxI128 = 2n ** 127n - 1n;
+    const huge = 2n ** 120n;
+    expect(vestingPercent(maxI128, maxI128)).toBe(100);
+    expect(vestingPercent(huge / 4n, huge)).toBe(25);
+    expect(
+      vestingPercent(
+        '100000000000000000000000000000000000000',
+        '200000000000000000000000000000000000000',
+      ),
+    ).toBe(50);
+    expect(vestingPercent(3n * 10n ** 38n, 4n * 10n ** 38n)).toBe(75);
+  });
+
+  it('clamps negative and invalid inputs to the 0–100 range', () => {
+    expect(vestingPercent(-1n, 100n)).toBe(0);
+    expect(vestingPercent(-50n, -100n)).toBe(0);
+    expect(vestingPercent(50n, -100n)).toBe(0);
+    expect(vestingPercent(0n, -100n)).toBe(0);
+    expect(vestingPercent(200n, 100n)).toBe(100);
+  });
+
+  it('never returns NaN or infinity for a zero total', () => {
+    expect(vestingPercent(0n, 0n)).toBe(0);
+    expect(vestingPercent(50n, 0n)).toBe(0);
+    expect(vestingPercent(-50n, 0n)).toBe(0);
   });
 });
 
