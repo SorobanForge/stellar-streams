@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { Keypair } from '@stellar/stellar-sdk';
+import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import {
   UsageError,
   resolveContractId,
@@ -9,6 +9,9 @@ import {
   resolveSecretKey,
 } from './config.js';
 import {
+  assertAccountAddress,
+  assertContractAddress,
+  assertFutureDeadline,
   assertSchedule,
   formatResolvedConfig,
   jsonReplacer,
@@ -44,6 +47,29 @@ describe('assertSchedule', () => {
     expect(() => assertSchedule(10, 20, 10)).not.toThrow();
     expect(() => assertSchedule(10, 10, 10)).toThrow(/end time/);
     expect(() => assertSchedule(10, 20, 21)).toThrow(/cliff/);
+  });
+});
+
+describe('escrow input validation helpers', () => {
+  it('accepts G... accounts and C... contracts and rejects the wrong kind', () => {
+    const account = Keypair.random().publicKey();
+    const contract = StrKey.encodeContract(Buffer.alloc(32, 1));
+
+    expect(() => assertAccountAddress(account, 'payee')).not.toThrow();
+    expect(() => assertAccountAddress(contract, 'payee')).toThrow(
+      /Invalid payee.*expected a G... account address/,
+    );
+    expect(() => assertContractAddress(contract, 'token')).not.toThrow();
+    expect(() => assertContractAddress(account, 'token')).toThrow(
+      /Invalid token.*expected a C... contract address/,
+    );
+  });
+
+  it('accepts future deadlines and rejects past or malformed ones', () => {
+    expect(() => assertFutureDeadline(1_001, 1_000)).not.toThrow();
+    expect(() => assertFutureDeadline(1_000, 1_000)).toThrow(/must be in the future/);
+    expect(() => assertFutureDeadline(999, 1_000)).toThrow(/must be in the future/);
+    expect(() => assertFutureDeadline(Number.NaN, 1_000)).toThrow(/whole unix seconds/);
   });
 });
 

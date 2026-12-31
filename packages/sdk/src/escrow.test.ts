@@ -218,15 +218,23 @@ describe('EscrowClient writes', () => {
     expect(scValToNative(callArgs(rpc.prepareTransaction.mock.calls[0]![0])[0]!)).toBe(7n);
   });
 
-  it('passes every create_escrow parameter through in contract order', async () => {
-    await makeEscrowClient({ transport: rpc }).createEscrow({
-      payer: PUBLIC_KEY,
-      payee: PAYEE,
-      arbiter: ARBITER,
-      token: CONTRACT_ID as ContractId,
-      amount: '500000000',
-      deadline: '2000',
-    });
+  it('passes every create_escrow parameter through in contract order and returns the new id', async () => {
+    rpc.getTransaction.mockResolvedValue(
+      txResponse(GetTransactionStatus.SUCCESS, {
+        returnValue: nativeToScVal(42n, { type: 'u64' }),
+      }),
+    );
+
+    await expect(
+      makeEscrowClient({ transport: rpc }).createEscrow({
+        payer: PUBLIC_KEY,
+        payee: PAYEE,
+        arbiter: ARBITER,
+        token: CONTRACT_ID as ContractId,
+        amount: '500000000',
+        deadline: '2000',
+      }),
+    ).resolves.toEqual({ id: 42n, hash: 'abc123' });
 
     const args = callArgs(rpc.prepareTransaction.mock.calls[0]![0]);
     expect(Address.fromScVal(args[0]!).toString()).toBe(PUBLIC_KEY);
@@ -235,6 +243,19 @@ describe('EscrowClient writes', () => {
     expect(Address.fromScVal(args[3]!).toString()).toBe(CONTRACT_ID);
     expect(scValToNative(args[4]!)).toBe(500_000_000n);
     expect(scValToNative(args[5]!)).toBe(2_000n);
+  });
+
+  it('reports a create_escrow transaction that confirms without a return value', async () => {
+    await expect(
+      makeEscrowClient({ transport: rpc }).createEscrow({
+        payer: PUBLIC_KEY,
+        payee: PAYEE,
+        arbiter: ARBITER,
+        token: CONTRACT_ID as ContractId,
+        amount: '500000000',
+        deadline: '2000',
+      }),
+    ).rejects.toThrow('confirmed without a return value');
   });
 
   it('rejects a token that is not a contract id before touching the RPC', async () => {

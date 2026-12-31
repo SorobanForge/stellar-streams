@@ -9,6 +9,9 @@ export {
   resolveSecretKey,
 } from './config.js';
 export {
+  assertAccountAddress,
+  assertContractAddress,
+  assertFutureDeadline,
   assertSchedule,
   formatResolvedConfig,
   jsonReplacer,
