@@ -1363,6 +1363,20 @@ export interface CreateMilestoneEscrowParams extends CreateEscrowParams {
   milestoneAmounts: readonly bigint[];
 }
 
+/** The result of a confirmed {@link EscrowClient.createEscrow} call. */
+export interface CreateEscrowResult extends WriteResult {
+  /** Id the contract assigned to the new escrow. */
+  id: bigint;
+}
+
+/**
+ * `simulateOnly: true` changes the return type of `createEscrow` like every
+ * other write; a confirmed create resolves with its id and hash.
+ */
+export type CreateEscrowResultFor<O extends WriteOptions> = O extends { simulateOnly: true }
+  ? SimulationResult
+  : CreateEscrowResult;
+
 /** The result of a confirmed {@link EscrowClient.createMilestoneEscrow} call. */
 export interface CreateMilestoneEscrowResult extends WriteResult {
   /** Id the contract assigned to the new escrow. */
@@ -3197,13 +3211,17 @@ export class EscrowClient extends SorobanClient {
   /**
    * Create an escrow in the `created` (unfunded) state. `payer` must sign for
    * it; the contract assigns and returns the new id.
+   *
+   * @returns `{ id, hash }`: the allocated escrow id and the confirmed
+   *   transaction hash. With `simulateOnly: true` it resolves with the
+   *   simulation instead, like every other write.
    */
   async createEscrow<O extends WriteOptions = WriteOptions>(
     params: CreateEscrowParams,
     opts: O = {} as O,
-  ): Promise<WriteResultFor<O>> {
+  ): Promise<CreateEscrowResultFor<O>> {
     assertTokenId(params.token);
-    return this.invoke(
+    const outcome = await this.invoke(
       'create_escrow',
       [
         addressToScVal(params.payer),
@@ -3215,6 +3233,24 @@ export class EscrowClient extends SorobanClient {
       ],
       opts,
     );
+    if (opts.simulateOnly) return outcome as CreateEscrowResultFor<O>;
+
+    const { hash, returnValue } = outcome as unknown as {
+      hash: string;
+      returnValue?: xdr.ScVal;
+    };
+    if (!returnValue) {
+      throw new Error(
+        `Transaction ${hash} confirmed without a return value, so the created escrow id is unknown.`,
+      );
+    }
+    const id = scValToNative(returnValue);
+    if (typeof id !== 'bigint') {
+      throw new Error(
+        `Transaction ${hash} returned an unexpected escrow id; expected a u64 value.`,
+      );
+    }
+    return { id, hash } as CreateEscrowResultFor<O>;
   }
 
   /**
@@ -3246,18 +3282,10 @@ export class EscrowClient extends SorobanClient {
       throw new Error('Invalid milestone schedule: the amounts must sum to the escrow amount.');
     }
 
-    const created = (await this.createEscrow(params, opts)) as unknown as {
-      hash: string;
-      returnValue?: xdr.ScVal;
-    };
+    const created = await this.createEscrow(params, opts);
     // A simulation has no assigned id yet, so the schedule is not submitted.
     if (opts.simulateOnly) return created as unknown as SimulationResult;
-    if (!created.returnValue) {
-      throw new Error(
-        `Transaction ${created.hash} confirmed without a return value, so the escrow id is unknown.`,
-      );
-    }
-    const id = scValToNative(created.returnValue) as bigint;
+    const { id } = created as unknown as CreateEscrowResult;
     const scheduled = (await this.setMilestones(
       { id, caller: params.payer, amounts },
       opts,
