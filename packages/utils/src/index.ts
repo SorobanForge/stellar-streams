@@ -689,6 +689,38 @@ export function formatBps(bps: number): string {
   return `${(clamped / 100).toFixed(clamped % 100 === 0 ? 0 : 1)}%`;
 }
 
+/** One percent in basis points: 10,000 basis points make 100%. */
+const PERCENT_BPS = 10_000n;
+
+/**
+ * Returns the vested share of `total` as a percentage in the inclusive `0–100`
+ * range.
+ *
+ * The ratio is computed with bigint integer math and truncated to two decimal
+ * places (basis points), so large `i128` amounts never lose precision through
+ * an IEEE-754 conversion. A zero or negative total returns `0`, a negative
+ * `vested` value clamps to `0`, and an over-vested input clamps to `100`.
+ *
+ *      vestingPercent(50n, 100n);   // 50
+ *      vestingPercent(1n, 3n);      // 33.33
+ *      vestingPercent(150n, 100n);  // 100
+ */
+export function vestingPercent(
+  vested: bigint | number | string,
+  total: bigint | number | string,
+): number {
+  const totalAmount = BigInt(total);
+  if (totalAmount <= 0n) return 0;
+
+  const vestedAmount = BigInt(vested);
+  if (vestedAmount <= 0n) return 0;
+  if (vestedAmount >= totalAmount) return 100;
+
+  // `vestedAmount < totalAmount`, so the scaled quotient is below 10,000 and
+  // always safe to convert back to a number.
+  return Number((vestedAmount * PERCENT_BPS) / totalAmount) / 100;
+}
+
 /**
  * Converts a `bigint` to a `number`, throwing instead of silently losing
  * precision outside the safe integer range (`±(2^53 − 1)`).
@@ -823,4 +855,67 @@ export function vestingCurve(stream: VestingStreamInput, samples: number = 20): 
     t,
     vested: computeVestedAmount(schedule, t),
   }));
+}
+
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+/**
+ * Parses a calendar date string (`YYYY-MM-DD`) into whole Unix seconds at
+ * `00:00:00 UTC`.
+ *
+ * Unlike `new Date(input)`, which can interpret formats inconsistently across
+ * runtimes or shift by local timezone, `parseDateInput` strictly validates the
+ * `YYYY-MM-DD` grammar and Gregorian calendar bounds (including leap years) and
+ * always returns UTC midnight seconds.
+ *
+ * @throws {Error} when `input` is not a valid calendar date in `YYYY-MM-DD` format.
+ */
+export function parseDateInput(input: string): number {
+  const invalid = (reason: string): Error =>
+    new Error(`Invalid date: ${JSON.stringify(input)}. ${reason} Expected "YYYY-MM-DD".`);
+
+  if (typeof input !== 'string') {
+    throw invalid('Expected a string.');
+  }
+
+  const text = input.trim();
+  if (text === '') {
+    throw invalid('Date is empty.');
+  }
+
+  if (text.length !== 10 || text[4] !== '-' || text[7] !== '-') {
+    throw invalid('Format must be YYYY-MM-DD.');
+  }
+
+  for (let i = 0; i < text.length; i++) {
+    if (i === 4 || i === 7) continue;
+    const ch = text[i];
+    if (ch < '0' || ch > '9') {
+      throw invalid('Date components must be ASCII digits.');
+    }
+  }
+
+  const year = Number(text.slice(0, 4));
+  const month = Number(text.slice(5, 7));
+  const day = Number(text.slice(8, 10));
+
+  if (month < 1 || month > 12) {
+    throw invalid(`Month ${month} is out of range.`);
+  }
+
+  const maxDay = month === 2 && isLeapYear(year) ? 29 : DAYS_IN_MONTH[month - 1];
+  if (day < 1 || day > maxDay) {
+    throw invalid(`Day ${day} does not exist in ${text.slice(0, 7)}.`);
+  }
+
+  // Use setUTCFullYear from epoch 0 so two-digit years (0000-0099) are not
+  // shifted into 1900-1999 the way Date.UTC treats them.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  const seconds = date.getTime() / 1000;
+  return seconds === 0 ? 0 : seconds;
 }

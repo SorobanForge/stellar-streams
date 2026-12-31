@@ -5,6 +5,19 @@ export {
   SECRET_KEY_ENVS,
   resolveContractId,
   resolveNetwork,
+  resolveOptionalContractId,
   resolveSecretKey,
 } from './config.js';
-export { assertSchedule, jsonReplacer, parseAmount, parseTimestamp } from './format.js';
+export {
+  assertAccountAddress,
+  assertContractAddress,
+  assertFutureDeadline,
+  assertSchedule,
+  formatResolvedConfig,
+  jsonReplacer,
+  parseAmount,
+  parseShare,
+  parseTimestamp,
+  streamStatus,
+} from './format.js';
+export type { ResolvedCliConfig } from './format.js';

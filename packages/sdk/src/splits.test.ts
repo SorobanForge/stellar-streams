@@ -84,6 +84,86 @@ describe('SplitsClient.getSplit', () => {
   });
 });
 
+/** A `("splits", "created", id)` contract event as `getTransaction` returns it. */
+function splitCreatedEvent(id: bigint, overrides: Record<string, unknown> = {}): xdr.ContractEvent {
+  const { creator = PUBLIC_KEY, totalShares = 4 } = overrides as {
+    creator?: string;
+    totalShares?: number;
+  };
+  return new xdr.ContractEvent({
+    ext: xdr.ExtensionPoint.v0(),
+    contractId: null,
+    type: xdr.ContractEventType.contract,
+    body: xdr.ContractEventBody.v0(
+      new xdr.ContractEventV0({
+        topics: [
+          xdr.ScVal.scvSymbol('splits'),
+          xdr.ScVal.scvSymbol('created'),
+          nativeToScVal(id, { type: 'u64' }),
+        ],
+        data: nativeToScVal(
+          { creator, total_shares: totalShares },
+          { type: { creator: ['symbol', 'address'], total_shares: ['symbol', 'u32'] } },
+        ),
+      }),
+    ),
+  });
+}
+
+describe('SplitsClient.createSplit', () => {
+  let rpc: ReturnType<typeof fakeTransport>;
+  let signTransaction: ReturnType<typeof vi.fn<(txXdr: string) => Promise<string>>>;
+  const recipient = Keypair.random().publicKey();
+  const params = { creator: PUBLIC_KEY, recipients: [PUBLIC_KEY, recipient], shares: [3, 1] };
+
+  beforeEach(() => {
+    rpc = fakeTransport();
+    rpc.simulateTransaction.mockResolvedValue(simulationSuccess(xdr.ScVal.scvVoid()));
+    rpc.sendTransaction.mockResolvedValue(sendResponse('PENDING'));
+    rpc.getTransaction.mockResolvedValue(
+      txResponse(GetTransactionStatus.SUCCESS, {
+        events: { contractEventsXdr: [[splitCreatedEvent(9n)]], transactionEventsXdr: [] },
+      }),
+    );
+    signTransaction = vi.fn(async (txXdr: string) => txXdr);
+  });
+
+  it('encodes create_split and reads the new id from the SplitCreated event', async () => {
+    const result = await makeSplitsClient({ transport: rpc, signTransaction }).createSplit(params);
+
+    expect(result).toEqual({ hash: 'abc123', id: 9n });
+    const tx = rpc.simulateTransaction.mock.calls[0]![0];
+    expect(invokedCall(tx)).toEqual({ contractId: CONTRACT_ID, method: 'create_split' });
+    expect(invokedArgs(tx).map((arg) => scValToNative(arg))).toEqual([
+      PUBLIC_KEY,
+      [PUBLIC_KEY, recipient],
+      [3, 1],
+    ]);
+    expect(signTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports simulateOnly without signing or submitting', async () => {
+    const result: SimulationResult = await makeSplitsClient({
+      transport: rpc,
+      signTransaction: undefined,
+    }).createSplit(params, { simulateOnly: true });
+
+    expect(result.transaction).toBeDefined();
+    expect(signTransaction).not.toHaveBeenCalled();
+    expect(rpc.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects mismatched lists and duplicates before any RPC call', async () => {
+    const client = makeSplitsClient({ transport: rpc, signTransaction });
+    await expect(client.createSplit({ ...params, shares: [3] })).rejects.toThrow(/same length/);
+    await expect(client.createSplit({ ...params, shares: [3, 0] })).rejects.toThrow(/positive u32/);
+    await expect(
+      client.createSplit({ ...params, recipients: [PUBLIC_KEY, PUBLIC_KEY], shares: [1, 1] }),
+    ).rejects.toThrow(/more than once/);
+    expect(rpc.calls()).toBe(0);
+  });
+});
+
 describe('SplitsClient.distribute', () => {
   let rpc: ReturnType<typeof fakeTransport>;
   let signTransaction: ReturnType<typeof vi.fn<(txXdr: string) => Promise<string>>>;

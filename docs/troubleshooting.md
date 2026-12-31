@@ -204,33 +204,83 @@ account appears on Horizon once funding lands.
 
 ### Error text
 
-The SDK retries automatically, but a sustained burst can exhaust the retry budget:
+`TRY_AGAIN_LATER` is a transient Soroban RPC backpressure status returned by `sendTransaction` when
+the node cannot accept another transaction right now. The SDK retries automatically, but a sustained
+burst exhausts the retry budget:
 
 ```
 RPC kept answering TRY_AGAIN_LATER for transaction <hash> after 30s.
 ```
 
-The underlying HTTP calls may also fail with rate-limit responses (HTTP 429) from the shared
-public endpoint.
+The underlying HTTP calls may also fail with rate-limit responses (HTTP 429) from a shared public
+endpoint.
 
 ### Cause
 
 `https://soroban-testnet.stellar.org` is a shared public RPC endpoint. Heavy use — many rapid
-creates/withdraws, polling loops, or several people sharing one IP — hits its rate limit. The
-node answers `TRY_AGAIN_LATER` (its mempool is full or the caller is throttled) instead of
-accepting the transaction.
+creates/withdraws, polling loops, or several people sharing one IP — saturates the node's mempool
+or trips per-IP throttling. Instead of accepting (`PENDING`) or rejecting (`ERROR`) the transaction,
+the node replies `status: 'TRY_AGAIN_LATER'` to ask the caller to back off and resubmit.
+
+Because `TRY_AGAIN_LATER` is a valid RPC response rather than a socket, timeout, or HTTP 5xx error,
+it indicates transient congestion on that node rather than a contract or signature failure.
+
+### SDK retry settings
+
+`StreamsClient` automatically retries `TRY_AGAIN_LATER` submissions on the active endpoint with
+exponential backoff (`delay` starts at `pollIntervalMs`, doubles each attempt up to an 8s ceiling,
+and stops once `elapsed + delay > pollTimeoutMs`):
+
+```typescript
+import { StreamsClient } from '@stellar-starter-kit/sdk';
+
+const client = new StreamsClient({
+  contractId,
+  rpcUrls: [
+    process.env.DEDICATED_SOROBAN_RPC_URL!, // preferred private/paid endpoint first
+    'https://soroban-testnet.stellar.org', // public fallback for transport failures
+  ],
+  networkPassphrase: 'Test SDF Network ; September 2015',
+  // Delay before the first TRY_AGAIN_LATER retry and between polls (default: 1_000 ms)
+  pollIntervalMs: 1_000,
+  // Total budget for TRY_AGAIN_LATER retries and confirmation polling (default: 30_000 ms)
+  pollTimeoutMs: 60_000,
+  // Per-request timeout before rotating rpcUrls on transport failures (default: 30_000 ms)
+  requestTimeoutMs: 15_000,
+  onRpcFailover: ({ from, to, method, reason }) => {
+    console.warn(`RPC failover in ${method}: ${from} -> ${to}`, reason);
+  },
+});
+```
+
+Lower-level read helpers constructed with `Client` (`ClientOptions`) also expose `retryAttempts`
+(default `3`) and `retryBaseDelayMs` (default `200`) for transient transport failures. Note that
+`FailoverTransport` rotates across `rpcUrls` on **transport errors** (timeouts, dropped connections,
+HTTP 5xx), not on `TRY_AGAIN_LATER` responses.
+
+### When to retry vs switch endpoints
+
+- **Keep the current endpoint (let retries recover or tune `pollTimeoutMs`):**
+  - You see an occasional `TRY_AGAIN_LATER` spike during normal interactive use on Testnet.
+  - Waiting a few seconds between writes or raising `pollTimeoutMs` (for example to `60_000` ms)
+    allows the submission to land.
+- **Switch endpoints instead of retrying further:**
+  - `TRY_AGAIN_LATER` persists past `pollTimeoutMs` across multiple consecutive runs — the SDK has
+    already backed off up to 8s per attempt over the full timeout budget, so more retries against
+    the same overloaded node are unlikely to succeed.
+  - You run batch jobs, automated tests, or many users behind one shared NAT/office IP against a
+    public endpoint (`https://soroban-testnet.stellar.org`).
+  - HTTP calls return persistent `429 Too Many Requests` errors.
 
 ### Fix
 
-1. Do nothing: the SDK already resubmits `TRY_AGAIN_LATER` transactions with exponential
-   backoff for up to 30 seconds. Transient bursts usually recover on their own — wait and retry
-   the action once.
-2. Space out submissions; avoid parallel write loops from the same account.
-3. Point the dashboard at your own RPC node. Set `NEXT_PUBLIC_SOROBAN_RPC_URL` to a dedicated
-   Soroban RPC (self-hosted, or a provider with a higher quota) and rebuild — this removes the
-   shared limit entirely.
-4. For contract development, use the local Quickstart node instead of Testnet (see the
-   [development guide](development-guide.md)); it has no rate limits.
+1. Let a transient spike settle: wait a few seconds and retry the action once, avoiding parallel
+   write loops from the same account.
+2. Put a dedicated Soroban RPC node first in `rpcUrls` (or set `NEXT_PUBLIC_SOROBAN_RPC_URL` in
+   the web app and rebuild) so traffic goes through your own RPC quota instead of the shared
+   public limit.
+3. For contract development and automated integration runs, use the local Quickstart node instead of
+   Testnet (see the [development guide](development-guide.md)); it has no shared rate limits.
 
 ---
 

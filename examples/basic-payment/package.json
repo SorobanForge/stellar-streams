@@ -8,7 +8,8 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
-    "dev": "tsx src/index.ts"
+    "dev": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@stellar-starter-kit/sdk": "workspace:*",
@@ -19,7 +20,7 @@
   "devDependencies": {
     "@stellar-starter-kit/tsconfig": "workspace:*",
     "@types/node": "^26.6.12",
-    "tsx": "^4.0.0",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3"
   },
   "engines": {

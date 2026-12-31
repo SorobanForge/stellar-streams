@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   formatAddress,
   shortAddress,
@@ -15,9 +15,11 @@ import {
   computeProtocolFee,
   computeProgressBps,
   formatBps,
+  vestingPercent,
   formatTokenAmount,
   parseTokenAmount,
   parseDuration,
+  parseDateInput,
   toSafeNumber,
   bigintRatio,
   splitAmounts,
@@ -653,6 +655,64 @@ describe('vesting math', () => {
   });
 });
 
+describe('vestingPercent', () => {
+  it.each([
+    [0n, 0n, 0],
+    [0n, 100n, 0],
+    [50n, 100n, 50],
+    [100n, 100n, 100],
+    [150n, 100n, 100],
+  ] as Array<[bigint, bigint, number]>)(
+    'maps vested %s of total %s to %s',
+    (vested, total, expected) => {
+      expect(vestingPercent(vested, total)).toBe(expected);
+    },
+  );
+
+  it('keeps fractional percentages to two decimal places', () => {
+    expect(vestingPercent(1n, 3n)).toBe(33.33);
+    expect(vestingPercent(2n, 3n)).toBe(66.66);
+    expect(vestingPercent(1n, 8n)).toBe(12.5);
+    expect(vestingPercent(7n, 8n)).toBe(87.5);
+    expect(vestingPercent(1n, 10_000n)).toBe(0.01);
+    expect(vestingPercent(5n, 10_000n)).toBe(0.05);
+  });
+
+  it('accepts string and safe-integer number inputs', () => {
+    expect(vestingPercent('50', '100')).toBe(50);
+    expect(vestingPercent(25, 100)).toBe(25);
+    expect(vestingPercent('0', 0)).toBe(0);
+  });
+
+  it('preserves precision for values above Number.MAX_SAFE_INTEGER', () => {
+    const maxI128 = 2n ** 127n - 1n;
+    const huge = 2n ** 120n;
+    expect(vestingPercent(maxI128, maxI128)).toBe(100);
+    expect(vestingPercent(huge / 4n, huge)).toBe(25);
+    expect(
+      vestingPercent(
+        '100000000000000000000000000000000000000',
+        '200000000000000000000000000000000000000',
+      ),
+    ).toBe(50);
+    expect(vestingPercent(3n * 10n ** 38n, 4n * 10n ** 38n)).toBe(75);
+  });
+
+  it('clamps negative and invalid inputs to the 0–100 range', () => {
+    expect(vestingPercent(-1n, 100n)).toBe(0);
+    expect(vestingPercent(-50n, -100n)).toBe(0);
+    expect(vestingPercent(50n, -100n)).toBe(0);
+    expect(vestingPercent(0n, -100n)).toBe(0);
+    expect(vestingPercent(200n, 100n)).toBe(100);
+  });
+
+  it('never returns NaN or infinity for a zero total', () => {
+    expect(vestingPercent(0n, 0n)).toBe(0);
+    expect(vestingPercent(50n, 0n)).toBe(0);
+    expect(vestingPercent(-50n, 0n)).toBe(0);
+  });
+});
+
 describe('claimable and protocol-fee math', () => {
   const baseStream: ClaimableStream = {
     totalAmount: '1000',
@@ -1096,4 +1156,68 @@ describe('breakDownDuration', () => {
       expect(() => breakDownDuration(input)).toThrow(RangeError);
     },
   );
+});
+
+describe('parseDateInput', () => {
+  it('returns whole Unix seconds at UTC midnight for valid YYYY-MM-DD dates', () => {
+    const epoch = parseDateInput('1970-01-01');
+    expect(epoch).toBe(0);
+    expect(Number.isInteger(epoch)).toBe(true);
+
+    const spring = parseDateInput('2026-04-15');
+    expect(spring).toBe(Date.UTC(2026, 3, 15) / 1000);
+    expect(Number.isInteger(spring)).toBe(true);
+
+    expect(parseDateInput('  2026-04-15  ')).toBe(spring);
+    expect(parseDateInput('1969-12-31')).toBe(-86_400);
+
+    // Ensure years 0000-0099 do not get mapped to 1900-1999.
+    const year99 = new Date(0);
+    year99.setUTCFullYear(99, 0, 1);
+    expect(parseDateInput('0099-01-01')).toBe(year99.getTime() / 1000);
+  });
+
+  it('handles leap days and rejects Feb 29 in non-leap years', () => {
+    expect(parseDateInput('2024-02-29')).toBe(Date.UTC(2024, 1, 29) / 1000);
+    expect(parseDateInput('2000-02-29')).toBe(Date.UTC(2000, 1, 29) / 1000);
+
+    expect(() => parseDateInput('2023-02-29')).toThrow(/Day 29 does not exist/);
+    expect(() => parseDateInput('1900-02-29')).toThrow(/Day 29 does not exist/);
+  });
+
+  it.each([
+    ['2026-02-30', /Day 30 does not exist/],
+    ['2026-04-31', /Day 31 does not exist/],
+    ['2026-01-00', /Day 0 does not exist/],
+    ['2026-00-10', /Month 0 is out of range/],
+    ['2026-13-01', /Month 13 is out of range/],
+    ['', /Date is empty/],
+    ['   ', /Date is empty/],
+    ['2026-4-1', /Format must be YYYY-MM-DD/],
+    ['2026/04/15', /Format must be YYYY-MM-DD/],
+    ['2026-04-15T00:00:00Z', /Format must be YYYY-MM-DD/],
+    ['2026-04-15-01', /Format must be YYYY-MM-DD/],
+    ['abcd-01-01', /ASCII digits/],
+  ])('rejects impossible or malformed date %s', (input, expectedMessage) => {
+    expect(() => parseDateInput(input)).toThrow(expectedMessage);
+  });
+
+  it('rejects non-string values at runtime', () => {
+    expect(() => parseDateInput(null as unknown as string)).toThrow(/Expected a string/);
+  });
+
+  it('returns the same UTC midnight timestamp regardless of timezone', () => {
+    const expected = Date.UTC(2026, 5, 15) / 1000;
+
+    try {
+      for (const tz of ['UTC', 'America/New_York', 'Asia/Tokyo', 'Pacific/Kiritimati']) {
+        vi.stubEnv('TZ', tz);
+        const seconds = parseDateInput('2026-06-15');
+        expect(seconds).toBe(expected);
+        expect(new Date(seconds * 1000).toISOString()).toBe('2026-06-15T00:00:00.000Z');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

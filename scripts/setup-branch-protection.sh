@@ -45,6 +45,7 @@ gh api \
       "Lint Codebase",
       "Run TypeScript Checks",
       "Run Unit Tests",
+      "Typecheck Examples",
       "Test Soroban Contracts",
       "Check Generated Bindings",
       "Verify Production Build",
