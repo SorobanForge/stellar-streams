@@ -1,7 +1,7 @@
 # `streams` CLI Command Reference
 
-`packages/cli` ships the `streams` executable for scripting the `stream`
-contract without the dashboard. It is a plain Node 22+ program: argument
+`packages/cli` ships the `streams` executable for scripting the `stream` and
+`escrow` contracts without the dashboard. It is a plain Node 22+ program: argument
 parsing uses `node:util`'s `parseArgs` in strict mode, and all chain access goes
 through `@stellar-starter-kit/sdk`, so the CLI adds no framework dependency of
 its own.
@@ -32,8 +32,10 @@ Supported commands:
 
 - `config` — print the resolved network and contract settings
 - `create` — lock tokens in a new payment stream
+- `escrow create` — create a new escrow agreement
 - `show <stream-id>` — fetch and print a stream record
 - `withdraw <stream-id>` — withdraw all currently claimable tokens
+- `cancel <stream-id>` — cancel a stream and return its unvested balance
 
 Running `streams` with no command or with `-h` / `--help` prints usage and exits
 with code `0`.
@@ -46,7 +48,7 @@ environment variables.
 | Flag            | Short | Value                     | Default / Environment variable               | Description                                                    |
 | :-------------- | :---- | :------------------------ | :------------------------------------------- | :------------------------------------------------------------- |
 | `--network`     | —     | `local\|testnet\|mainnet` | `testnet`                                    | Target Stellar network (RPC URL and passphrase from config).   |
-| `--contract-id` | —     | `C...`                    | `$STREAMS_CONTRACT_ID`                       | Deployed stream contract StrKey ID.                            |
+| `--contract-id` | —     | `C...`                    | `$STREAMS_CONTRACT_ID`                       | Deployed stream or escrow contract StrKey ID.                  |
 | `--secret-key`  | —     | `S...`                    | `$STREAMS_SECRET_KEY`, `$STELLAR_SECRET_KEY` | Ed25519 secret seed used to derive the sender and sign writes. |
 | `--dry-run`     | —     | boolean                   | `false`                                      | Simulate write commands and print the assembled XDR as JSON.   |
 | `--help`        | `-h`  | boolean                   | `false`                                      | Print command usage and exit `0`.                              |
@@ -168,6 +170,64 @@ streams create \
   --dry-run
 ```
 
+### `streams escrow create`
+
+Creates an unfunded escrow agreement with the signing account as payer. Set
+`STREAMS_CONTRACT_ID` (or pass `--contract-id`) to the escrow contract ID.
+
+```bash
+streams escrow create --payee <G...> --arbiter <G...> --token <C...> \
+  --amount <base units> --deadline <time> [options]
+```
+
+#### Options
+
+| Flag         | Required | Value               | Default | Description                                                       |
+| :----------- | :------- | :------------------ | :------ | :---------------------------------------------------------------- |
+| `--payee`    | Yes      | `G...`              | —       | Valid Ed25519 public key of the payee.                            |
+| `--arbiter`  | Yes      | `G...`              | —       | Valid Ed25519 public key of the arbiter.                          |
+| `--token`    | Yes      | `C...`              | —       | Token contract ID the escrow will hold.                           |
+| `--amount`   | Yes      | positive integer    | —       | Escrow amount in the token's smallest unit (underscores allowed). |
+| `--deadline` | Yes      | unix seconds or ISO | —       | Deadline; must be strictly in the future.                         |
+
+#### Validation rules
+
+- All five required options are validated before the CLI resolves the network
+  or signing key, so invalid input makes no RPC call and opens no wallet prompt.
+- `--payee` and `--arbiter` must pass `StrKey.isValidEd25519PublicKey`.
+- `--token` must pass `StrKey.isValidContract`.
+- `--amount` follows the same positive whole-number rule as `streams create`.
+- `--deadline` accepts unix seconds or ISO 8601 and must be strictly later than
+  the current time. The contract applies the same rule against the ledger
+  timestamp and returns `INVALID_DEADLINE` otherwise.
+
+#### Output
+
+On success the command prints the escrow ID assigned by the contract, followed
+by the transaction hash:
+
+```text
+escrow id: 7
+create_escrow submitted: c0ffee...
+```
+
+With `--dry-run` it prints the simulation JSON instead, with
+`"method": "create_escrow"`.
+
+#### Examples
+
+```bash
+export STREAMS_CONTRACT_ID=C... # escrow contract id
+export STREAMS_SECRET_KEY=S...
+
+streams escrow create \
+  --payee G... \
+  --arbiter G... \
+  --token CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC \
+  --amount 10_000_000 \
+  --deadline 2026-12-31T00:00:00Z
+```
+
 ### `streams show <stream-id>`
 
 Reads a stream by its non-negative integer ID and prints the normalized stream
@@ -216,7 +276,7 @@ nothing.
 
 ## Dry run
 
-Add `--dry-run` to `create`, `withdraw` or `cancel` to simulate against the selected
+Add `--dry-run` to `create`, `escrow create`, `withdraw` or `cancel` to simulate against the selected
 network without signing or submitting. The CLI prints the assembled transaction
 XDR plus the minimum resource fee and simulated CPU/memory cost, which is
 exactly what the SDK returns from `simulateOnly`.
@@ -233,7 +293,7 @@ streams withdraw 12 --network local --dry-run
 
 ### `--dry-run`
 
-Passing `--dry-run` to a write command (`create` or `withdraw`) invokes the SDK
+Passing `--dry-run` to a write command (`create`, `escrow create` or `withdraw`) invokes the SDK
 with `{ simulateOnly: true }`:
 
 1. The CLI builds and simulates the transaction against the selected network's
@@ -266,10 +326,12 @@ the command and `--dry-run`:
 
 - **`show`** always writes pretty-printed JSON to `stdout`.
 - **`config --json`** writes the resolved configuration object to `stdout`.
-- **`create --dry-run`** and **`withdraw --dry-run`** always write
-  pretty-printed JSON to `stdout`.
+- **`create --dry-run`**, **`escrow create --dry-run`** and **`withdraw --dry-run`**
+  always write pretty-printed JSON to `stdout`.
 - **`create`** and **`withdraw`** (without `--dry-run`) write a single
   human-readable line to `stdout`: `<method> submitted: <tx-hash>`.
+- **`escrow create`** (without `--dry-run`) writes two lines to `stdout`:
+  `escrow id: <id>` and `create_escrow submitted: <tx-hash>`.
 - Whenever the CLI serializes JSON, all `bigint` fields are encoded as base-10
   strings (via `jsonReplacer`) so output is always valid JSON and safe to pipe
   into `jq`.

@@ -1,0 +1,19 @@
+[package]
+name = "cross-contract-tests"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[test]]
+name = "intent_digest"
+path = "intent_digest.rs"
+
+[dependencies]
+
+[dev-dependencies]
+escrow      = { path = "../../escrow",  version = "0.1.0" }
+intent      = { path = "../../intent",  version = "0.1.0" }
+splits      = { path = "../../splits",  version = "0.1.0" }
+stream      = { path = "../../stream",  version = "0.1.0" }
+soroban-sdk = { workspace = true, features = ["testutils"] }

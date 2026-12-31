@@ -251,6 +251,21 @@ formatBps(10_000); // '100%'
 formatBps(-5); // '0%'
 ```
 
+### `vestingPercent(vested, total): number`
+
+Returns how much of a total has vested as a percentage in the inclusive `0`–`100`
+range. `vested` and `total` may be `bigint`, `number` or decimal strings; the
+ratio uses bigint integer math and truncates to two decimal places. A zero or
+negative total, or a negative `vested` value, returns `0`; an over-vested input
+returns `100`.
+
+```ts
+vestingPercent(0n, 0n); // 0
+vestingPercent(50n, 100n); // 50
+vestingPercent(1n, 3n); // 33.33
+vestingPercent(150n, 100n); // 100
+```
+
 ### `VestingSchedule` (interface)
 
 The schedule shape accepted by `computeVestedAmount` / `computeProgressBps`,
