@@ -20,6 +20,8 @@ export const PUBLIC_KEY = Keypair.random().publicKey();
 export const RECIPIENT = Keypair.random().publicKey();
 /** The account fixtures use as the escrow arbiter. */
 export const ARBITER = Keypair.random().publicKey();
+/** A third recipient account, used by the three-recipient split fixture. */
+export const THIRD_RECIPIENT = Keypair.random().publicKey();
 
 /** A `Stream` value that satisfies every contract invariant, with overrides. */
 export function streamFixture(overrides: Partial<Stream> = {}): Stream {
@@ -86,6 +88,35 @@ export function splitFixture(overrides: Partial<Split> = {}): Split {
     totalShares: 100,
     ...overrides,
   };
+}
+
+/**
+ * A three-recipient split whose shares add up to `totalShares`.
+ * The default distribution is 50/30/20 out of 100.
+ */
+export function split3RecipientFixture(overrides: Partial<Split> = {}): Split {
+  return splitFixture({
+    recipients: [RECIPIENT, ARBITER, THIRD_RECIPIENT],
+    shares: [50, 30, 20],
+    totalShares: 100,
+    ...overrides,
+  });
+}
+
+/**
+ * A partially progressed stream schedule: it has started and passed its cliff,
+ * but has not reached its end. The defaults satisfy the schedule guards
+ * (`startTime < cliffTime < endTime`) and can be overridden for boundary tests.
+ */
+export function partialMilestoneScheduleFixture(
+  overrides: Partial<Stream> = {},
+): Stream {
+  return streamFixture({
+    startTime: 1_000,
+    cliffTime: 1_500,
+    endTime: 2_000,
+    ...overrides,
+  });
 }
 
 /**
